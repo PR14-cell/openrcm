@@ -1,8 +1,18 @@
+# Standalone Docker Compose for OpenCRM
+# Paste this file directly anywhere and run:
+#   docker compose up -d --build
+# To pull and deploy the latest updates from GitHub:
+#   docker compose build --no-cache && docker compose up -d
+
 services:
   opencrm:
+    image: opencrm:latest
     build:
       context: https://github.com/PR14-cell/openrcm.git#main
       dockerfile: Dockerfile
+      labels:
+        org.opencontainers.image.source: https://github.com/PR14-cell/openrcm
+        org.opencontainers.image.url: https://github.com/PR14-cell/openrcm.git
     container_name: opencrm
     restart: unless-stopped
     ports:
