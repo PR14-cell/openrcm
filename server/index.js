@@ -13,6 +13,7 @@ require('./db.js'); // Ensure SQLite database & encryption initialize on boot
 dotenv.config();
 
 const app = express();
+app.set('trust proxy', 1);
 
 // Security headers
 app.use((req, res, next) => {
@@ -22,58 +23,65 @@ app.use((req, res, next) => {
   next();
 });
 
-// Enhanced CORS setup for all routes
-const corsOptions = {
-  origin: function (origin, callback) {
-    if (!origin) {
-      return callback(null, true);
+// Enhanced CORS setup for local, LAN, Docker, and reverse-proxy deployments
+const extraOrigins = (process.env.CORS_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+const corsOptionsDelegate = (req, callback) => {
+  const origin = req.headers.origin;
+  if (!origin) {
+    return callback(null, { origin: true, credentials: true });
+  }
+
+  const forwardedHost = req.headers['x-forwarded-host'] || req.headers.host;
+  try {
+    const parsedOrigin = new URL(origin);
+    if (forwardedHost && parsedOrigin.host === forwardedHost) {
+      return callback(null, {
+        origin: true,
+        methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
+        allowedHeaders: ['Content-Type', 'Authorization', 'Content-Length', 'X-Requested-With', 'Accept', 'Origin'],
+        credentials: true,
+        optionsSuccessStatus: 204
+      });
     }
+  } catch (_) {}
 
-    const allowedOrigins = [
-      'http://localhost:5173',
-      'http://127.0.0.1:5173',
-      'http://localhost:8002',
-      'http://127.0.0.1:8002',
-      'https://fastcrm.netlify.app',
-      /^https:\/\/.*\.ngrok-free\.app$/
-    ];
+  const allowedOrigins = [
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    'http://localhost:8002',
+    'http://127.0.0.1:8002',
+    process.env.VITE_APP_URL,
+    process.env.APP_URL,
+    ...extraOrigins,
+    /^https:\/\/.*\.ngrok-free\.app$/
+  ].filter(Boolean);
 
-    const isAllowedExact = allowedOrigins.some(allowedOrigin => {
-      if (typeof allowedOrigin === 'string') {
-        return allowedOrigin === origin;
-      } else if (allowedOrigin instanceof RegExp) {
-        return allowedOrigin.test(origin);
-      }
-      return false;
+  const isAllowedExact = allowedOrigins.some((allowedOrigin) =>
+    typeof allowedOrigin === 'string' ? allowedOrigin === origin : allowedOrigin.test(origin)
+  );
+
+  const isPrivateNetwork = /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/.test(origin);
+
+  if (isAllowedExact || isPrivateNetwork || process.env.ALLOW_ALL_ORIGINS === 'true') {
+    return callback(null, {
+      origin: true,
+      methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'Content-Length', 'X-Requested-With', 'Accept', 'Origin'],
+      credentials: true,
+      optionsSuccessStatus: 204
     });
+  }
 
-    if (isAllowedExact || process.env.ALLOW_ALL_ORIGINS === 'true') {
-      return callback(null, true);
-    }
-
-    if (/^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$/.test(origin)) {
-      return callback(null, true);
-    }
-
-    console.log(`[CORS] Rejecting request from origin: ${origin}`);
-    callback(new Error(`Origin ${origin} not allowed by CORS policy`));
-  },
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'Content-Length', 'X-Requested-With', 'Accept', 'Origin'],
-  credentials: true,
-  preflightContinue: false,
-  optionsSuccessStatus: 204
+  console.log(`[CORS] Rejecting request from origin: ${origin}`);
+  callback(new Error(`Origin ${origin} not allowed by CORS policy`));
 };
 
-app.use(cors(corsOptions));
-
-app.options('*', (req, res) => {
-  res.header('Access-Control-Allow-Origin', req.headers.origin || '*');
-  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS, PATCH');
-  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, Content-Length, X-Requested-With, Accept, Origin');
-  res.header('Access-Control-Allow-Credentials', 'true');
-  res.sendStatus(204);
-});
+app.use(cors(corsOptionsDelegate));
+app.options('*', cors(corsOptionsDelegate));
 
 app.use(express.json({ limit: '25mb' }));
 

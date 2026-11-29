@@ -2,7 +2,11 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-const DATA_DIR = path.resolve(__dirname, 'data');
+const DATA_DIR = process.env.OPENCRM_DATA_DIR
+  ? path.resolve(process.env.OPENCRM_DATA_DIR)
+  : process.env.OPENCRM_DB_PATH
+    ? path.dirname(path.resolve(process.env.OPENCRM_DB_PATH))
+    : path.resolve(__dirname, 'data');
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }

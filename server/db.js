@@ -4,7 +4,9 @@ const crypto = require('crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { encryptText, decryptText, isEncrypted, blindIndex } = require('./crypto');
 
-const DATA_DIR = path.resolve(__dirname, 'data');
+const DATA_DIR = process.env.OPENCRM_DATA_DIR
+  ? path.resolve(process.env.OPENCRM_DATA_DIR)
+  : path.resolve(__dirname, 'data');
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }

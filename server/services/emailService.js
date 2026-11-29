@@ -1,7 +1,7 @@
 const { transporter } = require('../config/email.js');
 const { supabase } = require('../config/supabase.js');
 
-const TRACKING_DOMAIN = process.env.VITE_APP_URL || 'http://localhost:8000';
+const TRACKING_DOMAIN = process.env.APP_URL || process.env.VITE_APP_URL || `http://localhost:${process.env.PORT || 8002}`;
 console.log(`Using tracking domain: ${TRACKING_DOMAIN}`);
 
 // Check if the tracking domain is accessible
