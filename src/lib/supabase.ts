@@ -1,18 +1,30 @@
 import { createClient } from '@supabase/supabase-js';
 import { Database } from './database.types';
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
-const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+const rawUrl = import.meta.env.VITE_SUPABASE_URL;
+const rawKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
-export const supabase = createClient<Database>(supabaseUrl, supabaseKey, {
+export const isSupabaseConfigured = Boolean(
+  rawUrl &&
+  rawKey &&
+  !rawUrl.includes('dummy') &&
+  !rawUrl.includes('your_supabase')
+);
+
+const safeUrl = isSupabaseConfigured ? rawUrl : 'https://placeholder.supabase.co';
+const safeKey = isSupabaseConfigured ? rawKey : 'placeholder-anon-key';
+
+export const supabase = createClient<Database>(safeUrl, safeKey, {
   auth: {
-    autoRefreshToken: true,
-    persistSession: true,
+    autoRefreshToken: isSupabaseConfigured,
+    persistSession: isSupabaseConfigured,
   },
 });
 
-// Helper function to check if user is authenticated
 export const requireAuth = async () => {
+  if (!isSupabaseConfigured) {
+    return null;
+  }
   const { data: { session }, error } = await supabase.auth.getSession();
   if (error || !session) {
     throw new Error('Authentication required');

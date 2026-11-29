@@ -11,70 +11,52 @@ const {
   getLeadCallStatus,
   markLeadAsCalled
 } = require('../services/callService.js');
-const { supabase } = require('../config/supabase.js');
+const { supabase, getDbClient, isSupabaseConfigured } = require('../config/supabase.js');
+const { db, decryptCallingLead, decryptEmailLead, decryptCallLog } = require('../db.js');
+const { encryptText } = require('../crypto.js');
 const callValidation = require('../middleware/callValidation');
-const { createClient } = require('@supabase/supabase-js');
-const axios = require('axios');
 const { Call, CallHistory } = require('../models');
 const { saveSequenceStep } = require('../services/workflowService');
-const { getDbClient } = require('../config/supabase.js');
 require('dotenv').config();
 
 const router = express.Router();
 
-// For additional operations that might need higher privileges, create a service client
-// but only if the environment variables are available
-let supabaseServiceClient;
-try {
-  const supabaseUrl = process.env.VITE_SUPABASE_URL;
-  const supabaseKey = process.env.VITE_SUPABASE_SERVICE_ROLE_KEY;
-  
-  if (!supabaseUrl || !supabaseKey) {
-    console.warn('Supabase URL or key missing in environment variables. Service client will not be available.');
-    console.warn('This is fine for development if you are not using Supabase features.');
-  } else {
-    supabaseServiceClient = createClient(supabaseUrl, supabaseKey);
-    console.log('Supabase service client initialized successfully');
-  }
-} catch (error) {
-  console.error('Failed to initialize Supabase service client:', error);
-}
-
-// Helper function to add CORS headers to all responses
 const addCorsHeaders = (res, origin) => {
-  // If no origin, allow all
   const allowedOrigin = origin || '*';
-  
   res.header('Access-Control-Allow-Origin', allowedOrigin);
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
   res.header('Access-Control-Allow-Credentials', 'true');
-  
-  console.log(`[CORS] Set headers for origin: ${allowedOrigin}`);
   return res;
 };
 
-// Handle preflight OPTIONS requests for all routes
 router.options('*', (req, res) => {
-  console.log(`[CORS] Handling OPTIONS request from origin: ${req.headers.origin}`);
   addCorsHeaders(res, req.headers.origin);
   return res.status(200).send();
 });
 
-// Helper to fetch lead data from Supabase
+// Helper to fetch lead data from local SQLite or Supabase
 const fetchLeadData = async (leadId) => {
   try {
+    if (!isSupabaseConfigured) {
+      const calling = db.prepare('SELECT * FROM calling_leads WHERE id = ?').get(leadId);
+      if (calling) return decryptCallingLead(calling);
+      const email = db.prepare('SELECT * FROM email_leads WHERE id = ?').get(leadId);
+      if (email) return decryptEmailLead(email);
+      return null;
+    }
+
     const { data, error } = await supabase
       .from('leads')
       .select('*')
       .eq('id', leadId)
       .single();
-      
+
     if (error) {
       console.error('Error fetching lead data from Supabase:', error);
       return null;
     }
-    
+
     return data;
   } catch (error) {
     console.error('Exception fetching lead data:', error);
@@ -564,6 +546,15 @@ router.post('/vapi-webhook', async (req, res) => {
     }
     
     // Process the webhook based on type
+    if (!isSupabaseConfigured) {
+      await handleVapiWebhook(req.body);
+      return res.status(200).json({
+        success: true,
+        message: 'Webhook processed locally',
+        webhookType: webhookType || 'unknown'
+      });
+    }
+
     if (webhookType === 'end-of-call-report') {
       // Extract the recording URLs from the message
       const recordingUrl = messageData.message?.recordingUrl || messageData.message?.artifact?.recordingUrl || null;
@@ -708,6 +699,33 @@ router.get('/history/:leadId', async (req, res) => {
     
     console.log(`Fetching call history for lead ${leadId}`);
     
+    if (!isSupabaseConfigured) {
+      const logs = db
+        .prepare('SELECT * FROM call_logs WHERE calling_lead_id = ? ORDER BY created_at DESC')
+        .all(leadId)
+        .map(decryptCallLog);
+      const leadRow = db.prepare('SELECT phone FROM calling_leads WHERE id = ?').get(leadId);
+      const phone = leadRow ? decryptCallingLead(leadRow).phone : '';
+      const mapped = logs.map((log) => ({
+        id: log.id,
+        call_id: log.id,
+        lead_id: log.calling_lead_id,
+        phone_number: phone,
+        status: log.call_status || 'completed',
+        created_at: log.created_at,
+        started_at: log.created_at,
+        completed_at: log.created_at,
+        failed_at: '',
+        recording_url: log.recording_url || '',
+        notes: log.notes || '',
+        duration: log.duration || 0,
+        conversations: log.transcript
+          ? [{ id: log.id, transcript: log.transcript, conversation_data: null, created_at: log.created_at }]
+          : []
+      }));
+      return res.status(200).json({ success: true, data: mapped });
+    }
+
     // Get call history with conversations
     const { data, error } = await getDbClient()
       .from('call_tracking')
@@ -849,6 +867,22 @@ router.post('/lead/:leadId/interest-status', async (req, res) => {
   }
   
   try {
+    if (!isSupabaseConfigured) {
+      const existing = db.prepare('SELECT id FROM calling_leads WHERE id = ?').get(leadId);
+      if (!existing) {
+        return res.status(404).json({ error: 'Lead not found' });
+      }
+      db.prepare('UPDATE calling_leads SET interest_level = ?, updated_at = ? WHERE id = ?').run(
+        interestStatus,
+        new Date().toISOString(),
+        leadId
+      );
+      return res.status(200).json({
+        success: true,
+        message: `Interest status updated to ${interestStatus}`
+      });
+    }
+
     // Get the most recent call for this lead
     const { data: callData, error: callError } = await supabase
       .from('call_tracking')

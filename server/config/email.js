@@ -1,57 +1,78 @@
 const nodemailer = require('nodemailer');
 const dotenv = require('dotenv');
+const { getSetting } = require('../db.js');
 
 dotenv.config();
 
-// Create reusable transporter with proper configuration for Zoho SMTP
-const transporter = nodemailer.createTransport({
-  host: process.env.VITE_EMAIL_HOST,
-  port: parseInt(process.env.VITE_EMAIL_PORT),
-  secure: process.env.VITE_EMAIL_SECURE === 'true',
-  auth: {
-    user: process.env.VITE_EMAIL_USER,
-    pass: process.env.VITE_EMAIL_PASSWORD,
-  },
-  // Add additional configuration for reliability
-  pool: true, // Use pooled connections
-  maxConnections: 1, // Limit concurrent connections
-  maxMessages: 50, // Limit messages per connection
-  // Add reasonable timeouts
-  connectionTimeout: 30000, // 30 seconds
-  greetingTimeout: 30000, // 30 seconds
-  socketTimeout: 60000, // 60 seconds
-  // TLS configuration for Zoho
-  tls: {
-    rejectUnauthorized: true,
-    minVersion: 'TLSv1.2'
-  },
-  // Debug options
-  debug: true, // Enable debugging
-  logger: true // Log to console
-});
+function getEffectiveSmtpConfig() {
+  const saved = getSetting('smtp', {});
+  return {
+    host: saved.host || process.env.VITE_EMAIL_HOST || '',
+    port: parseInt(saved.port || process.env.VITE_EMAIL_PORT || '587', 10),
+    secure: saved.secure !== undefined ? Boolean(saved.secure) : process.env.VITE_EMAIL_SECURE === 'true',
+    user: saved.user || process.env.VITE_EMAIL_USER || '',
+    password: saved.password || process.env.VITE_EMAIL_PASSWORD || '',
+    fromName: saved.fromName || 'Sales Team'
+  };
+}
 
-// Test the connection on startup with proper error handling
-const testConnection = async () => {
-  try {
-    console.log('Testing email connection...');
-    await transporter.verify();
-    console.log('Email server is ready to send messages');
-    return true;
-  } catch (error) {
-    console.error('Email configuration error:', error);
-    // Don't throw, just log the error
-    return false;
+function createTransporter() {
+  const cfg = getEffectiveSmtpConfig();
+  if (!cfg.host || cfg.host === 'smtp.example.com') {
+    return null;
+  }
+  return nodemailer.createTransport({
+    host: cfg.host,
+    port: cfg.port || 587,
+    secure: cfg.secure,
+    auth: {
+      user: cfg.user,
+      pass: cfg.password,
+    },
+    pool: true,
+    maxConnections: 1,
+    maxMessages: 50,
+    connectionTimeout: 30000,
+    greetingTimeout: 30000,
+    socketTimeout: 60000,
+    tls: {
+      rejectUnauthorized: true,
+      minVersion: 'TLSv1.2'
+    }
+  });
+}
+
+let transporterInstance = createTransporter();
+
+const transporter = {
+  sendMail: async (mailOptions) => {
+    const active = createTransporter();
+    if (!active) {
+      throw new Error('SMTP is not configured. Please configure Email Settings in Setup & Settings.');
+    }
+    transporterInstance = active;
+    return active.sendMail(mailOptions);
+  },
+  verify: async () => {
+    const active = createTransporter();
+    if (!active) {
+      throw new Error('SMTP is not configured. Please enter valid SMTP host and credentials.');
+    }
+    transporterInstance = active;
+    return active.verify();
   }
 };
 
-// Initialize connection test
-testConnection();
+const getEmailConfig = () => {
+  const cfg = getEffectiveSmtpConfig();
+  return {
+    host: cfg.host,
+    port: cfg.port,
+    secure: cfg.secure,
+    user: cfg.user,
+    fromName: cfg.fromName,
+    configured: Boolean(cfg.host && cfg.host !== 'smtp.example.com' && cfg.user)
+  };
+};
 
-const getEmailConfig = () => ({
-  host: process.env.VITE_EMAIL_HOST,
-  port: parseInt(process.env.VITE_EMAIL_PORT),
-  secure: process.env.VITE_EMAIL_SECURE === 'true',
-  user: process.env.VITE_EMAIL_USER,
-});
-
-module.exports = { transporter, getEmailConfig };
+module.exports = { transporter, getEmailConfig, getEffectiveSmtpConfig };

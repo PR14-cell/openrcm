@@ -1,417 +1,347 @@
-import React, { useState, useEffect } from 'react';
-import { Mail, Eye, MousePointer, AlertTriangle, ArrowUp, ArrowDown, AlertCircle } from 'lucide-react';
-import { supabase } from '../lib/supabase';
-import SequenceTrackingDetails from '../components/sequences/SequenceTrackingDetails';
+import React, { useEffect, useState, useCallback } from 'react';
+import {
+  BarChart3,
+  Users,
+  PhoneCall,
+  Calendar,
+  TrendingUp,
+  Download,
+  Mail,
+  Clock,
+  CheckCircle,
+} from 'lucide-react';
+import toast from 'react-hot-toast';
+import { crmApi } from '../lib/crmApi';
+import { useAuth } from '../lib/auth';
+import { getLocalTodayDate } from '../lib/utils';
+import { exportTeamProductionReport } from '../lib/spreadsheet';
+import type { ProductionAnalytics, TeamMember } from '../types/crm';
 
-interface EmailStats {
-  total_sent: number;
-  total_opened: number;
-  total_clicked: number;
-  total_bounced: number;
-  open_rate: number;
-  click_rate: number;
-  bounce_rate: number;
-  sequences: Array<{
-    id: string;
-    name: string;
-    sent: number;
-    opened: number;
-    clicked: number;
-    bounced: number;
-    open_rate: number;
-    click_rate: number;
-    bounce_rate: number;
-  }>;
-  top_clicked_links: Array<{
-    url: string;
-    clicks: number;
-    last_clicked: string;
-  }>;
-  recent_activity: Array<{
-    type: 'open' | 'click' | 'bounce';
-    email: string;
-    timestamp: string;
-    details?: string;
-  }>;
-}
-
-const Analytics = () => {
-  const [stats, setStats] = useState<EmailStats | null>(null);
+export default function Analytics() {
+  const { isAdmin } = useAuth();
+  const [data, setData] = useState<ProductionAnalytics | null>(null);
+  const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [sortField, setSortField] = useState<'sent' | 'open_rate' | 'click_rate'>('sent');
-  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
 
-  useEffect(() => {
-    fetchEmailStats();
-  }, []);
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [workedBy, setWorkedBy] = useState('');
 
-  const fetchEmailStats = async () => {
+  const loadAnalytics = useCallback(async () => {
     try {
       setLoading(true);
-      setError(null);
-
-      // Get all email tracking data
-      const { data: tracking, error: trackingError } = await supabase
-        .from('email_tracking')
-        .select(`
-          id,
-          email,
-          subject,
-          sent_at,
-          opened_at,
-          bounced_at,
-          bounce_reason,
-          lead_sequence:lead_sequences!inner(
-            sequence:sequences!inner(
-              id,
-              name
-            )
-          )
-        `);
-
-      if (trackingError) throw trackingError;
-
-      // Get all link clicks
-      const { data: clicks, error: clicksError } = await supabase
-        .from('email_link_clicks')
-        .select('*');
-
-      if (clicksError) throw clicksError;
-
-      // Process sequence-level stats
-      const sequenceStats = (tracking || []).reduce((acc, email) => {
-        const sequenceId = email.lead_sequence.sequence.id;
-        const sequenceName = email.lead_sequence.sequence.name;
-        
-        if (!acc[sequenceId]) {
-          acc[sequenceId] = {
-            id: sequenceId,
-            name: sequenceName,
-            sent: 0,
-            opened: 0,
-            clicked: 0,
-            bounced: 0,
-            open_rate: 0,
-            click_rate: 0,
-            bounce_rate: 0
-          };
-        }
-
-        acc[sequenceId].sent++;
-        if (email.opened_at) acc[sequenceId].opened++;
-        if (email.bounced_at) acc[sequenceId].bounced++;
-        
-        // Count clicks for this email
-        const emailClicks = (clicks || []).filter(click => 
-          click.email_tracking_id === email.id
-        ).length;
-        if (emailClicks > 0) acc[sequenceId].clicked++;
-
-        return acc;
-      }, {} as Record<string, EmailStats['sequences'][0]>);
-
-      // Calculate rates for each sequence
-      Object.values(sequenceStats).forEach(sequence => {
-        sequence.open_rate = sequence.sent > 0 ? (sequence.opened / sequence.sent) * 100 : 0;
-        sequence.click_rate = sequence.sent > 0 ? (sequence.clicked / sequence.sent) * 100 : 0;
-        sequence.bounce_rate = sequence.sent > 0 ? (sequence.bounced / sequence.sent) * 100 : 0;
-      });
-
-      // Process top clicked links
-      const linkStats = (clicks || []).reduce((acc, click) => {
-        if (!acc[click.url]) {
-          acc[click.url] = {
-            url: click.url,
-            clicks: 0,
-            last_clicked: click.clicked_at
-          };
-        }
-        acc[click.url].clicks++;
-        if (click.clicked_at > acc[click.url].last_clicked) {
-          acc[click.url].last_clicked = click.clicked_at;
-        }
-        return acc;
-      }, {} as Record<string, EmailStats['top_clicked_links'][0]>);
-
-      // Get recent activity
-      const recentActivity = [...(tracking || [])]
-        .filter(email => email.opened_at || email.bounced_at)
-        .map(email => ({
-          type: email.bounced_at ? 'bounce' as const : 'open' as const,
-          email: email.email,
-          timestamp: email.bounced_at || email.opened_at || '',
-          details: email.bounce_reason
-        }))
-        .concat(
-          (clicks || []).map(click => ({
-            type: 'click' as const,
-            email: tracking?.find(t => t.id === click.email_tracking_id)?.email || '',
-            timestamp: click.clicked_at,
-            details: click.url
-          }))
-        )
-        .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
-        .slice(0, 50);
-
-      // Calculate overall stats
-      const totalSent = tracking?.length || 0;
-      const totalOpened = tracking?.filter(t => t.opened_at)?.length || 0;
-      const totalClicked = new Set(clicks?.map(c => c.email_tracking_id)).size;
-      const totalBounced = tracking?.filter(t => t.bounced_at)?.length || 0;
-
-      const totalStats: EmailStats = {
-        total_sent: totalSent,
-        total_opened: totalOpened,
-        total_clicked: totalClicked,
-        total_bounced: totalBounced,
-        open_rate: totalSent > 0 ? (totalOpened / totalSent) * 100 : 0,
-        click_rate: totalSent > 0 ? (totalClicked / totalSent) * 100 : 0,
-        bounce_rate: totalSent > 0 ? (totalBounced / totalSent) * 100 : 0,
-        sequences: Object.values(sequenceStats),
-        top_clicked_links: Object.values(linkStats).sort((a, b) => b.clicks - a.clicks).slice(0, 10),
-        recent_activity: recentActivity
-      };
-
-      setStats(totalStats);
-    } catch (error) {
-      console.error('Error fetching email stats:', error);
-      setError('Failed to load analytics data. Please try again.');
+      const [prod, members] = await Promise.all([
+        crmApi.getProductionAnalytics({
+          start_date: startDate || undefined,
+          end_date: endDate || undefined,
+          worked_by: workedBy || undefined,
+        }),
+        crmApi.getTeamMembers(false),
+      ]);
+      setData(prod);
+      setTeamMembers(members);
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to load production analytics');
     } finally {
       setLoading(false);
     }
-  };
+  }, [startDate, endDate, workedBy]);
 
-  const toggleSort = (field: typeof sortField) => {
-    if (sortField === field) {
-      setSortDirection(prev => prev === 'asc' ? 'desc' : 'asc');
-    } else {
-      setSortField(field);
-      setSortDirection('desc');
+  useEffect(() => {
+    loadAnalytics();
+  }, [loadAnalytics]);
+
+  const setPresetRange = (days: number | null) => {
+    if (days === null) {
+      setStartDate('');
+      setEndDate('');
+      return;
     }
+    setStartDate(getLocalTodayDate(-days));
+    setEndDate(getLocalTodayDate());
   };
 
-  const getSortedSequences = () => {
-    if (!stats) return [];
-    return [...stats.sequences].sort((a, b) => {
-      const multiplier = sortDirection === 'asc' ? 1 : -1;
-      return (a[sortField] - b[sortField]) * multiplier;
-    });
-  };
-
-  if (loading) {
-    return (
-      <div className="animate-pulse space-y-8">
-        <div className="grid grid-cols-4 gap-4">
-          {[...Array(4)].map((_, i) => (
-            <div key={i} className="h-32 bg-gray-200 rounded-lg"></div>
-          ))}
-        </div>
-        <div className="h-64 bg-gray-200 rounded-lg"></div>
-        <div className="h-64 bg-gray-200 rounded-lg"></div>
-      </div>
-    );
+  if (loading && !data) {
+    return <div className="p-8 text-center text-gray-500">Loading team production analytics...</div>;
   }
 
-  return (
-    <div className="space-y-8">
-      <h1 className="text-2xl font-bold">Email Analytics</h1>
+  const summary = data?.summary;
+  const teamStats = data?.team_production || [];
 
-      {error && (
-        <div className="flex items-center gap-2 p-4 bg-red-50 text-red-700 rounded-lg">
-          <AlertCircle className="h-5 w-5" />
-          <span>{error}</span>
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-semibold text-gray-900">
+            {isAdmin ? 'Team Production' : 'My Production'}
+          </h1>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => setError(null)}
-            className="ml-auto text-sm hover:underline"
+            onClick={() => exportTeamProductionReport(teamStats, 'xlsx')}
+            disabled={teamStats.length === 0}
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-white border text-gray-700 text-sm font-medium rounded-lg hover:bg-gray-50 disabled:opacity-50"
           >
-            Dismiss
+            <Download className="h-4 w-4" />
+            <span>Export Production Excel</span>
+          </button>
+          <button
+            onClick={() => exportTeamProductionReport(teamStats, 'csv')}
+            disabled={teamStats.length === 0}
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-white border text-gray-700 text-sm font-medium rounded-lg hover:bg-gray-50 disabled:opacity-50"
+          >
+            <Download className="h-4 w-4" />
+            <span>Export CSV</span>
           </button>
         </div>
-      )}
+      </div>
 
-      {stats && (
-        <>
-          <div className="grid grid-cols-4 gap-4">
-            <div className="bg-blue-50 p-6 rounded-lg">
-              <div className="flex items-center gap-2 text-blue-600">
-                <Mail className="h-5 w-5" />
-                <span className="font-medium">Total Sent</span>
-              </div>
-              <div className="mt-2">
-                <div className="text-3xl font-semibold text-blue-700">
-                  {stats.total_sent}
-                </div>
-              </div>
-            </div>
+      {/* Filters */}
+      <div className="bg-white p-4 rounded-xl border shadow-sm flex flex-wrap items-center gap-3">
+        <div className="flex items-center gap-1.5">
+          <button
+            onClick={() => setPresetRange(0)}
+            className="px-2.5 py-1.5 text-xs font-medium bg-gray-100 hover:bg-gray-200 rounded-lg"
+          >
+            Today
+          </button>
+          <button
+            onClick={() => setPresetRange(7)}
+            className="px-2.5 py-1.5 text-xs font-medium bg-gray-100 hover:bg-gray-200 rounded-lg"
+          >
+            Last 7 Days
+          </button>
+          <button
+            onClick={() => setPresetRange(30)}
+            className="px-2.5 py-1.5 text-xs font-medium bg-gray-100 hover:bg-gray-200 rounded-lg"
+          >
+            Last 30 Days
+          </button>
+          <button
+            onClick={() => setPresetRange(null)}
+            className="px-2.5 py-1.5 text-xs font-medium bg-gray-100 hover:bg-gray-200 rounded-lg"
+          >
+            All Time
+          </button>
+        </div>
 
-            <div className="bg-green-50 p-6 rounded-lg">
-              <div className="flex items-center gap-2 text-green-600">
-                <Eye className="h-5 w-5" />
-                <span className="font-medium">Opens</span>
-              </div>
-              <div className="mt-2">
-                <div className="text-3xl font-semibold text-green-700">
-                  {stats.total_opened}
-                </div>
-                <div className="text-sm text-green-600">
-                  {stats.open_rate.toFixed(1)}% open rate
-                </div>
-              </div>
-            </div>
+        <div className="flex items-center gap-2 text-sm">
+          <span className="text-xs text-gray-500">From:</span>
+          <input
+            type="date"
+            value={startDate}
+            onChange={(e) => setStartDate(e.target.value)}
+            className="px-2.5 py-1.5 text-sm border rounded-lg"
+          />
+          <span className="text-xs text-gray-500">To:</span>
+          <input
+            type="date"
+            value={endDate}
+            onChange={(e) => setEndDate(e.target.value)}
+            className="px-2.5 py-1.5 text-sm border rounded-lg"
+          />
+        </div>
 
-            <div className="bg-purple-50 p-6 rounded-lg">
-              <div className="flex items-center gap-2 text-purple-600">
-                <MousePointer className="h-5 w-5" />
-                <span className="font-medium">Clicks</span>
-              </div>
-              <div className="mt-2">
-                <div className="text-3xl font-semibold text-purple-700">
-                  {stats.total_clicked}
-                </div>
-                <div className="text-sm text-purple-600">
-                  {stats.click_rate.toFixed(1)}% click rate
-                </div>
-              </div>
-            </div>
+        {isAdmin && (
+          <select
+            value={workedBy}
+            onChange={(e) => setWorkedBy(e.target.value)}
+            className="px-3 py-1.5 text-sm border rounded-lg bg-white ml-auto"
+          >
+            <option value="">All Team Members</option>
+            {teamMembers.map((m) => (
+              <option key={m.id} value={m.name}>{m.name}</option>
+            ))}
+          </select>
+        )}
+      </div>
 
-            <div className="bg-red-50 p-6 rounded-lg">
-              <div className="flex items-center gap-2 text-red-600">
-                <AlertTriangle className="h-5 w-5" />
-                <span className="font-medium">Bounces</span>
-              </div>
-              <div className="mt-2">
-                <div className="text-3xl font-semibold text-red-700">
-                  {stats.total_bounced}
-                </div>
-                <div className="text-sm text-red-600">
-                  {stats.bounce_rate.toFixed(1)}% bounce rate
-                </div>
-              </div>
-            </div>
+      {/* KPIs */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="bg-white p-5 rounded-xl border shadow-sm">
+          <div className="flex items-center gap-2 text-xs font-medium text-gray-500">
+            <PhoneCall className="h-4 w-4 text-blue-600" />
+            <span>Leads Worked (In Range)</span>
           </div>
+          <div className="text-2xl font-bold text-gray-900 mt-1">{summary?.total_worked_in_range ?? 0}</div>
+          <div className="text-xs text-gray-500 mt-1">{summary?.worked_today ?? 0} worked today</div>
+        </div>
 
-          <div className="bg-white rounded-lg shadow">
-            <div className="p-6">
-              <h2 className="text-lg font-semibold mb-4">Sequence Performance</h2>
-              <table className="w-full">
-                <thead>
-                  <tr className="text-left border-b">
-                    <th className="pb-3">Sequence</th>
-                    <th className="pb-3 cursor-pointer" onClick={() => toggleSort('sent')}>
-                      <div className="flex items-center gap-1">
-                        Sent
-                        {sortField === 'sent' && (
-                          sortDirection === 'asc' ? <ArrowUp className="h-4 w-4" /> : <ArrowDown className="h-4 w-4" />
-                        )}
+        <div className="bg-white p-5 rounded-xl border shadow-sm">
+          <div className="flex items-center gap-2 text-xs font-medium text-gray-500">
+            <CheckCircle className="h-4 w-4 text-emerald-600" />
+            <span>Total Call Logs Recorded</span>
+          </div>
+          <div className="text-2xl font-bold text-gray-900 mt-1">{summary?.total_logs_in_range ?? 0}</div>
+          <div className="text-xs text-gray-500 mt-1">Across {teamStats.length} team members</div>
+        </div>
+
+        <div className="bg-white p-5 rounded-xl border shadow-sm">
+          <div className="flex items-center gap-2 text-xs font-medium text-gray-500">
+            <TrendingUp className="h-4 w-4 text-emerald-600" />
+            <span>Interested / Meeting Booked</span>
+          </div>
+          <div className="text-2xl font-bold text-emerald-600 mt-1">{summary?.interested_or_booked ?? 0}</div>
+          <div className="text-xs text-gray-500 mt-1">Out of {summary?.total_calling_leads ?? 0} calling leads</div>
+        </div>
+
+        <div className="bg-white p-5 rounded-xl border shadow-sm">
+          <div className="flex items-center gap-2 text-xs font-medium text-gray-500">
+            <Calendar className="h-4 w-4 text-amber-600" />
+            <span>Follow-Ups Pending</span>
+          </div>
+          <div className="text-2xl font-bold text-amber-600 mt-1">
+            {(summary?.follow_ups_due_today ?? 0) + (summary?.follow_ups_overdue ?? 0)}
+          </div>
+          <div className="text-xs text-red-600 mt-1">{summary?.follow_ups_overdue ?? 0} overdue</div>
+        </div>
+      </div>
+
+      {/* Team Production Leaderboard */}
+      <div className="bg-white rounded-xl border shadow-sm overflow-hidden">
+        <div className="px-6 py-4 border-b flex items-center justify-between">
+          <h2 className="text-base font-semibold text-gray-900 flex items-center gap-2">
+            <Users className="h-5 w-5 text-blue-600" />
+            <span>Production by Team Member</span>
+          </h2>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="min-w-full divide-y divide-gray-200 text-sm">
+            <thead className="bg-gray-50">
+              <tr>
+                <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase">Team Member</th>
+                <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase">Role</th>
+                <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase">Daily Goal Progress</th>
+                <th className="px-4 py-3 text-right text-xs font-semibold text-gray-600 uppercase">Leads Worked</th>
+                <th className="px-4 py-3 text-right text-xs font-semibold text-gray-600 uppercase">Call Logs</th>
+                <th className="px-4 py-3 text-right text-xs font-semibold text-gray-600 uppercase">Interested / Booked</th>
+                <th className="px-4 py-3 text-right text-xs font-semibold text-gray-600 uppercase">Callbacks</th>
+                <th className="px-4 py-3 text-right text-xs font-semibold text-gray-600 uppercase">Not Interested / DNC</th>
+                <th className="px-4 py-3 text-right text-xs font-semibold text-gray-600 uppercase">Conversion %</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-200">
+              {teamStats.map((rep) => {
+                const pct = Math.min(100, Math.round((rep.worked_today / (rep.daily_call_target || 50)) * 100));
+                return (
+                  <tr key={rep.id} className="hover:bg-gray-50">
+                    <td className="px-4 py-3 font-medium text-gray-900">{rep.name}</td>
+                    <td className="px-4 py-3 text-gray-500">{rep.role}</td>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-2">
+                        <div className="w-24 bg-gray-200 rounded-full h-2 overflow-hidden">
+                          <div className="bg-blue-600 h-2 rounded-full" style={{ width: `${pct}%` }} />
+                        </div>
+                        <span className="text-xs text-gray-600">
+                          {rep.worked_today} / {rep.daily_call_target}
+                        </span>
                       </div>
-                    </th>
-                    <th className="pb-3 cursor-pointer" onClick={() => toggleSort('open_rate')}>
-                      <div className="flex items-center gap-1">
-                        Open Rate
-                        {sortField === 'open_rate' && (
-                          sortDirection === 'asc' ? <ArrowUp className="h-4 w-4" /> : <ArrowDown className="h-4 w-4" />
-                        )}
-                      </div>
-                    </th>
-                    <th className="pb-3 cursor-pointer" onClick={() => toggleSort('click_rate')}>
-                      <div className="flex items-center gap-1">
-                        Click Rate
-                        {sortField === 'click_rate' && (
-                          sortDirection === 'asc' ? <ArrowUp className="h-4 w-4" /> : <ArrowDown className="h-4 w-4" />
-                        )}
-                      </div>
-                    </th>
-                    <th className="pb-3">Bounce Rate</th>
+                    </td>
+                    <td className="px-4 py-3 text-right font-semibold">{rep.total_worked}</td>
+                    <td className="px-4 py-3 text-right text-gray-700">{rep.calls_logged}</td>
+                    <td className="px-4 py-3 text-right font-semibold text-emerald-600">{rep.interested_or_booked}</td>
+                    <td className="px-4 py-3 text-right text-blue-600">{rep.callbacks_scheduled}</td>
+                    <td className="px-4 py-3 text-right text-red-600">{rep.not_interested}</td>
+                    <td className="px-4 py-3 text-right font-bold text-gray-900">{rep.conversion_rate}%</td>
                   </tr>
-                </thead>
-                <tbody>
-                  {getSortedSequences().map(sequence => (
-                    <tr key={sequence.id} className="border-b last:border-0">
-                      <td className="py-3">{sequence.name}</td>
-                      <td className="py-3">{sequence.sent}</td>
-                      <td className="py-3">{sequence.open_rate.toFixed(1)}%</td>
-                      <td className="py-3">{sequence.click_rate.toFixed(1)}%</td>
-                      <td className="py-3">{sequence.bounce_rate.toFixed(1)}%</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Call Status Breakdown & Email Stats */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="bg-white rounded-xl border shadow-sm p-5">
+          <h3 className="text-base font-semibold text-gray-900 mb-4">Call Status Breakdown</h3>
+          <div className="space-y-2.5">
+            {(data?.call_statuses || []).map((item) => {
+              const total = summary?.total_calling_leads || 1;
+              const pct = Math.round((item.count / total) * 100);
+              return (
+                <div key={item.status} className="space-y-1">
+                  <div className="flex justify-between text-xs font-medium">
+                    <span className="text-gray-700">{item.status}</span>
+                    <span className="text-gray-900">{item.count} ({pct}%)</span>
+                  </div>
+                  <div className="w-full bg-gray-100 rounded-full h-2">
+                    <div className="bg-emerald-500 h-2 rounded-full" style={{ width: `${pct}%` }} />
+                  </div>
+                </div>
+              );
+            })}
+            {(data?.call_statuses || []).length === 0 && (
+              <p className="text-sm text-gray-500">No calling data recorded yet.</p>
+            )}
+          </div>
+        </div>
+
+        <div className="bg-white rounded-xl border shadow-sm p-5">
+          <h3 className="text-base font-semibold text-gray-900 mb-4 flex items-center gap-2">
+            <Mail className="h-5 w-5 text-blue-600" />
+            <span>Email Outreach Statuses & Stats</span>
+          </h3>
+          <div className="grid grid-cols-4 gap-3 mb-4 text-center">
+            <div className="bg-blue-50 p-3 rounded-lg">
+              <div className="text-xs text-blue-700">Sent</div>
+              <div className="text-lg font-bold text-blue-900">{data?.email_stats.total_sent ?? 0}</div>
+            </div>
+            <div className="bg-green-50 p-3 rounded-lg">
+              <div className="text-xs text-green-700">Opened</div>
+              <div className="text-lg font-bold text-green-900">{data?.email_stats.total_opened ?? 0}</div>
+            </div>
+            <div className="bg-indigo-50 p-3 rounded-lg">
+              <div className="text-xs text-indigo-700">Clicked</div>
+              <div className="text-lg font-bold text-indigo-900">{data?.email_stats.total_clicked ?? 0}</div>
+            </div>
+            <div className="bg-red-50 p-3 rounded-lg">
+              <div className="text-xs text-red-700">Bounced</div>
+              <div className="text-lg font-bold text-red-900">{data?.email_stats.total_bounced ?? 0}</div>
             </div>
           </div>
-
-          <div className="space-y-4">
-            <h2 className="text-lg font-semibold">Sequence Details</h2>
-            <div className="space-y-4">
-              {getSortedSequences().map(sequence => (
-                <SequenceTrackingDetails
-                  key={sequence.id}
-                  sequenceId={sequence.id}
-                  sequenceName={sequence.name}
-                />
-              ))}
-            </div>
+          <div className="space-y-2">
+            {(data?.email_statuses || []).map((st) => (
+              <div key={st.status} className="flex justify-between text-xs py-1 border-b last:border-0">
+                <span className="text-gray-700 font-medium">{st.status}</span>
+                <span className="font-bold text-gray-900">{st.count} leads</span>
+              </div>
+            ))}
           </div>
+        </div>
+      </div>
 
-          <div className="grid grid-cols-2 gap-6">
-            <div className="bg-white rounded-lg shadow">
-              <div className="p-6">
-                <h2 className="text-lg font-semibold mb-4">Top Clicked Links</h2>
-                <div className="space-y-3">
-                  {stats.top_clicked_links.map(link => (
-                    <div key={link.url} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
-                      <div className="flex-1 min-w-0">
-                        <div className="text-sm font-medium text-gray-900 truncate">
-                          {link.url}
-                        </div>
-                        <div className="text-sm text-gray-500">
-                          Last clicked {new Date(link.last_clicked).toLocaleDateString()}
-                        </div>
-                      </div>
-                      <div className="ml-4">
-                        <div className="text-lg font-semibold text-gray-900">
-                          {link.clicks}
-                        </div>
-                        <div className="text-sm text-gray-500">clicks</div>
-                      </div>
-                    </div>
-                  ))}
+      {/* Recent Activity Log */}
+      <div className="bg-white rounded-xl border shadow-sm p-5">
+        <h3 className="text-base font-semibold text-gray-900 mb-3 flex items-center gap-2">
+          <Clock className="h-5 w-5 text-gray-500" />
+          <span>Recent Team Call Activity</span>
+        </h3>
+        {(data?.recent_logs || []).length === 0 ? (
+          <p className="text-sm text-gray-500">No call activity logged yet.</p>
+        ) : (
+          <div className="divide-y max-h-72 overflow-y-auto text-sm">
+            {data?.recent_logs.map((log) => (
+              <div key={log.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="font-semibold text-gray-900">{log.worked_by || 'Unassigned'}</span>{' '}
+                  <span className="text-gray-500">marked</span>{' '}
+                  <span className="px-2 py-0.5 text-xs rounded-full bg-gray-100 font-medium">
+                    {log.call_status}
+                  </span>
+                  {log.notes && <span className="text-gray-600 ml-2">— {log.notes}</span>}
+                </div>
+                <div className="text-xs text-gray-500">
+                  Work Date: {log.work_date || '-'}
+                  {log.follow_up_date && ` • Follow Up: ${log.follow_up_date}`}
                 </div>
               </div>
-            </div>
-
-            <div className="bg-white rounded-lg shadow">
-              <div className="p-6">
-                <h2 className="text-lg font-semibold mb-4">Recent Activity</h2>
-                <div className="space-y-3">
-                  {stats.recent_activity.map((activity, index) => (
-                    <div key={index} className="flex items-start gap-3 p-3 bg-gray-50 rounded-lg">
-                      {activity.type === 'open' && <Eye className="h-5 w-5 text-green-600" />}
-                      {activity.type === 'click' && <MousePointer className="h-5 w-5 text-purple-600" />}
-                      {activity.type === 'bounce' && <AlertTriangle className="h-5 w-5 text-red-600" />}
-                      <div className="flex-1 min-w-0">
-                        <div className="text-sm font-medium text-gray-900">
-                          {activity.email}
-                        </div>
-                        <div className="text-sm text-gray-500">
-                          {activity.type === 'open' && 'Opened email'}
-                          {activity.type === 'click' && `Clicked: ${activity.details}`}
-                          {activity.type === 'bounce' && `Bounced: ${activity.details || 'Unknown reason'}`}
-                        </div>
-                        <div className="text-xs text-gray-400">
-                          {new Date(activity.timestamp).toLocaleString()}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
+            ))}
           </div>
-        </>
-      )}
+        )}
+      </div>
     </div>
   );
-};
-
-export default Analytics;
+}

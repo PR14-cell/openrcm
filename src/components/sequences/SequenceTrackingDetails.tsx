@@ -89,7 +89,7 @@ const SequenceTrackingDetails: React.FC<SequenceTrackingDetailsProps> = ({
 
         // Calculate clicked links stats
         const clickedLinks = Object.values(
-          stepClicks.reduce((acc, click) => {
+          stepClicks.reduce((acc: Record<string, { url: string; clicks: number; last_clicked: string }>, click: any) => {
             if (!acc[click.url]) {
               acc[click.url] = {
                 url: click.url,
@@ -116,7 +116,7 @@ const SequenceTrackingDetails: React.FC<SequenceTrackingDetailsProps> = ({
           open_rate: sent > 0 ? (opened / sent) * 100 : 0,
           click_rate: sent > 0 ? (clicked / sent) * 100 : 0,
           bounce_rate: sent > 0 ? (bounced / sent) * 100 : 0,
-          clicked_links
+          clicked_links: clickedLinks
         };
       });
 

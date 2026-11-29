@@ -63,7 +63,7 @@ const StepConfiguration: React.FC<StepConfigurationProps> = ({
     );
   };
 
-  const updatePath = (stepId: string, pathId: string, updates: { label?: string; next_step?: number | null }) => {
+  const updatePath = (stepId: string, pathId: string, updates: { label?: 'Replied' | 'No Reply'; next_step?: number | null }) => {
     onStepsChange(
       steps.map(step =>
         step.id === stepId
@@ -233,7 +233,7 @@ const StepConfiguration: React.FC<StepConfigurationProps> = ({
                       <div className="flex-1">
                         <select
                           value={path.label}
-                          onChange={(e) => updatePath(step.id, path.id, { label: e.target.value })}
+                          onChange={(e) => updatePath(step.id, path.id, { label: e.target.value as 'Replied' | 'No Reply' })}
                           className="block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"
                         >
                           {['Replied', 'No Reply'].map(label => (

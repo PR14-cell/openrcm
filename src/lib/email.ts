@@ -1,12 +1,4 @@
-interface EmailConfig {
-  host: string;
-  port: number;
-  secure: boolean;
-  auth: {
-    user: string;
-    pass: string;
-  };
-}
+import { getApiBaseUrl } from '../config/env';
 
 interface EmailTemplate {
   subject: string;
@@ -14,16 +6,19 @@ interface EmailTemplate {
 }
 
 class EmailService {
-  private apiUrl: string;
-
-  constructor() {
-    this.apiUrl = 'http://localhost:8000/api/v1/email';
+  private getApiUrl(): string {
+    const base = getApiBaseUrl();
+    if (base.startsWith('http')) {
+      return `${base.replace(/\/api\/v1$/, '')}/api/v1/email`;
+    }
+    return '/api/v1/email';
   }
 
   async sendSequenceEmail(to: string, template: EmailTemplate, placeholders: Record<string, string>) {
     try {
-      const response = await fetch(`${this.apiUrl}/send`, {
+      const response = await fetch(`${this.getApiUrl()}/send`, {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
         },
@@ -36,20 +31,22 @@ class EmailService {
       });
 
       if (!response.ok) {
-        throw new Error('Failed to send email');
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.error || 'Failed to send email');
       }
 
       return await response.json();
     } catch (error) {
       console.error('Error sending email:', error);
-      throw new Error('Failed to send email');
+      throw error instanceof Error ? error : new Error('Failed to send email');
     }
   }
 
   async sendTestEmail(to: string, subject: string, message: string) {
     try {
-      const response = await fetch(`${this.apiUrl}/send`, {
+      const response = await fetch(`${this.getApiUrl()}/send`, {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
         },
@@ -62,24 +59,26 @@ class EmailService {
       });
 
       if (!response.ok) {
-        throw new Error('Failed to send email');
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.error || 'Failed to send email');
       }
 
       return await response.json();
     } catch (error) {
       console.error('Error sending test email:', error);
-      throw new Error('Failed to send email');
+      throw error instanceof Error ? error : new Error('Failed to send email');
     }
   }
 
   async verifyConnection() {
     try {
-      const response = await fetch(`${this.apiUrl}/test`, {
+      const response = await fetch(`${this.getApiUrl()}/test`, {
         method: 'POST',
+        credentials: 'include',
       });
 
       if (!response.ok) {
-        throw new Error('Failed to verify email configuration');
+        return false;
       }
 
       const data = await response.json();
@@ -92,7 +91,9 @@ class EmailService {
 
   async getConfig() {
     try {
-      const response = await fetch(`${this.apiUrl}/config`);
+      const response = await fetch(`${this.getApiUrl()}/config`, {
+        credentials: 'include',
+      });
       
       if (!response.ok) {
         throw new Error('Failed to get email configuration');

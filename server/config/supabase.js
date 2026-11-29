@@ -1,33 +1,66 @@
 const { createClient } = require('@supabase/supabase-js');
 require('dotenv').config();
 
-// Get Supabase URL and key from environment variables
 const supabaseUrl = process.env.VITE_SUPABASE_URL;
 const supabaseKey = process.env.VITE_SUPABASE_ANON_KEY;
 const supabaseServiceKey = process.env.VITE_SUPABASE_SERVICE_ROLE_KEY;
 
-// Initialize Supabase client with the anon key (this has RLS enforced)
-const supabase = createClient(supabaseUrl, supabaseKey);
+const isConfigured = Boolean(
+  supabaseUrl &&
+  supabaseKey &&
+  !supabaseUrl.includes('dummy') &&
+  !supabaseUrl.includes('your_supabase')
+);
 
-// Initialize a service client if we have a service role key (this bypasses RLS)
-let supabaseServiceClient;
-try {
-  if (supabaseUrl && supabaseServiceKey) {
-    supabaseServiceClient = createClient(supabaseUrl, supabaseServiceKey);
-    console.log('Supabase service client initialized for bypassing RLS');
+let supabase = null;
+let supabaseServiceClient = null;
+
+if (isConfigured) {
+  try {
+    supabase = createClient(supabaseUrl, supabaseKey);
+    if (supabaseServiceKey && !supabaseServiceKey.includes('dummy')) {
+      supabaseServiceClient = createClient(supabaseUrl, supabaseServiceKey);
+      console.log('Supabase service client initialized for bypassing RLS');
+    }
+  } catch (error) {
+    console.error('Error initializing Supabase client:', error.message);
   }
-} catch (error) {
-  console.error('Error initializing Supabase service client:', error);
+} else {
+  console.log('Supabase external credentials not configured — using local SQLite CRM database.');
 }
 
-// Helper function to get the appropriate Supabase client
-// Returns the service client if available (to bypass RLS) or the regular client
-const getDbClient = () => {
-  return supabaseServiceClient || supabase;
+// Graceful stub when Supabase is not configured so legacy routes do not crash
+const noopQuery = {
+  select: () => noopQuery,
+  insert: () => noopQuery,
+  update: () => noopQuery,
+  delete: () => noopQuery,
+  upsert: () => noopQuery,
+  eq: () => noopQuery,
+  in: () => noopQuery,
+  lte: () => noopQuery,
+  is: () => noopQuery,
+  order: () => noopQuery,
+  limit: () => noopQuery,
+  single: () => Promise.resolve({ data: null, error: { message: 'Supabase not configured' } }),
+  then: (resolve) => resolve({ data: [], error: null })
 };
 
-module.exports = { 
-  supabase,
+const safeClient = supabase || {
+  from: () => noopQuery,
+  rpc: () => Promise.resolve({ data: null, error: { message: 'Supabase not configured' } }),
+  auth: {
+    getSession: () => Promise.resolve({ data: { session: null }, error: null })
+  }
+};
+
+const getDbClient = () => {
+  return supabaseServiceClient || safeClient;
+};
+
+module.exports = {
+  supabase: safeClient,
   supabaseServiceClient,
-  getDbClient
+  getDbClient,
+  isSupabaseConfigured: isConfigured
 };

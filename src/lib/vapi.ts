@@ -146,7 +146,7 @@ export const placeCall = async (
       console.error(`[vapi] Error response:`, {
         status: response.status,
         statusText: response.statusText,
-        headers: Object.fromEntries([...response.headers.entries()]),
+        headers: Object.fromEntries(Array.from(response.headers.entries())),
       });
       
       try {

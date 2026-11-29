@@ -1,35 +1,43 @@
 const express = require('express');
+const path = require('path');
+const fs = require('fs');
 const cors = require('cors');
 const dotenv = require('dotenv');
 const emailRoutes = require('./routes/email.js');
 const callRoutes = require('./routes/calls.js');
+const crmRoutes = require('./routes/crm.js');
+const { authRouter, requireAuth } = require('./auth.js');
 const { processWorkflowSteps } = require('./services/workflowService.js');
+require('./db.js'); // Ensure SQLite database & encryption initialize on boot
 
 dotenv.config();
 
 const app = express();
 
+// Security headers
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
 // Enhanced CORS setup for all routes
 const corsOptions = {
   origin: function (origin, callback) {
-    // Log the incoming origin for debugging
-    console.log(`[CORS] Request from origin: ${origin || 'no origin'}`);
-    
-    // Allow requests with no origin (like mobile apps, curl requests, etc)
     if (!origin) {
-      console.log('[CORS] Allowing request with no origin');
       return callback(null, true);
     }
-    
-    // Check if the origin is allowed
+
     const allowedOrigins = [
       'http://localhost:5173',
-      'http://127.0.0.1:5173', 
+      'http://127.0.0.1:5173',
+      'http://localhost:8002',
+      'http://127.0.0.1:8002',
       'https://fastcrm.netlify.app',
-      /^https:\/\/.*\.ngrok-free\.app$/  // Allow any ngrok domain
+      /^https:\/\/.*\.ngrok-free\.app$/
     ];
-    
-    // Check exact matches first
+
     const isAllowedExact = allowedOrigins.some(allowedOrigin => {
       if (typeof allowedOrigin === 'string') {
         return allowedOrigin === origin;
@@ -38,13 +46,15 @@ const corsOptions = {
       }
       return false;
     });
-    
-    if (isAllowedExact) {
-      console.log(`[CORS] Allowing request from origin: ${origin}`);
+
+    if (isAllowedExact || process.env.ALLOW_ALL_ORIGINS === 'true') {
       return callback(null, true);
     }
-    
-    // If not matching any allowed pattern, reject
+
+    if (/^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$/.test(origin)) {
+      return callback(null, true);
+    }
+
     console.log(`[CORS] Rejecting request from origin: ${origin}`);
     callback(new Error(`Origin ${origin} not allowed by CORS policy`));
   },
@@ -55,12 +65,9 @@ const corsOptions = {
   optionsSuccessStatus: 204
 };
 
-// Apply CORS middleware with our enhanced options
 app.use(cors(corsOptions));
 
-// Handle preflight OPTIONS requests explicitly at the top level
 app.options('*', (req, res) => {
-  console.log(`[CORS] Global OPTIONS handler for ${req.path} from origin: ${req.headers.origin}`);
   res.header('Access-Control-Allow-Origin', req.headers.origin || '*');
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS, PATCH');
   res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, Content-Length, X-Requested-With, Accept, Origin');
@@ -68,86 +75,78 @@ app.options('*', (req, res) => {
   res.sendStatus(204);
 });
 
-app.use(express.json());
+app.use(express.json({ limit: '25mb' }));
 
-// Routes
-app.use('/api/v1/email', emailRoutes);
-app.use('/api/v1/calls', callRoutes);
+// Public auth routes
+app.use('/api/v1/auth', authRouter);
 
-// Add a specific CORS test endpoint
+// Protected CRM API routes
+app.use('/api/v1/crm', crmRoutes);
+
+// Email routes (keep pixel/click tracking public, protect sending/config)
+app.use('/api/v1/email', (req, res, next) => {
+  if (req.path.startsWith('/open/') || req.path.startsWith('/click/') || req.path === '/test-tracking') {
+    return next();
+  }
+  return requireAuth(req, res, next);
+}, emailRoutes);
+
+// Call routes (keep VAPI/Twilio webhooks public, protect CRM call actions)
+app.use('/api/v1/calls', (req, res, next) => {
+  if (
+    req.path.startsWith('/vapi-webhook') ||
+    req.path.startsWith('/vapi-bridge') ||
+    req.path.startsWith('/twiml') ||
+    req.path.startsWith('/status-callback') ||
+    req.path.startsWith('/recording')
+  ) {
+    return next();
+  }
+  return requireAuth(req, res, next);
+}, callRoutes);
+
 app.get('/api/cors-test', (req, res) => {
   res.json({
     success: true,
     message: 'CORS is working correctly!',
-    timestamp: new Date().toISOString(),
-    requestHeaders: {
-      origin: req.headers.origin,
-      host: req.headers.host,
-      referer: req.headers.referer
-    },
-    responseHeaders: {
-      'access-control-allow-origin': res.getHeader('Access-Control-Allow-Origin'),
-      'access-control-allow-methods': res.getHeader('Access-Control-Allow-Methods'),
-      'access-control-allow-headers': res.getHeader('Access-Control-Allow-Headers'),
-      'access-control-allow-credentials': res.getHeader('Access-Control-Allow-Credentials')
-    }
+    timestamp: new Date().toISOString()
   });
 });
 
-// Add a test endpoint to confirm the server is reachable
 app.get('/api/health', (req, res) => {
-  res.json({ 
-    status: 'up', 
+  res.json({
+    status: 'up',
     message: 'API server is running',
     timestamp: new Date().toISOString(),
-    version: '1.0.0',
-    origin: req.headers.origin || 'unknown',
-    cors: {
-      headers: {
-        'access-control-allow-origin': res.getHeader('Access-Control-Allow-Origin'),
-        'access-control-allow-methods': res.getHeader('Access-Control-Allow-Methods'),
-        'access-control-allow-headers': res.getHeader('Access-Control-Allow-Headers'),
-        'access-control-allow-credentials': res.getHeader('Access-Control-Allow-Credentials')
-      }
-    }
+    version: '2.1.0'
   });
 });
 
-// Global error handler
+const distPath = path.resolve(__dirname, '..', 'dist');
+if (fs.existsSync(distPath)) {
+  app.use(express.static(distPath));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api')) return next();
+    res.sendFile(path.join(distPath, 'index.html'));
+  });
+}
+
 app.use((err, req, res, next) => {
   console.error('Global error handler caught:', err);
-  res.status(500).json({
+  res.status(err.status || 500).json({
+    success: false,
     error: err.message || 'Something went wrong',
     stack: process.env.NODE_ENV === 'development' ? err.stack : undefined
   });
 });
 
-// Run workflow processor every minute
 setInterval(processWorkflowSteps, 60000);
-
-// Initial run
 processWorkflowSteps();
 
-// Get port from environment or use default
-// Important: Ensure this matches your ngrok configuration
-const PORT = process.env.PORT || 8002; // Changed to 8002 to match Vite proxy default
-const HOST = process.env.HOST || '0.0.0.0'; // Listen on all interfaces
-
-console.log('Environment variables:');
-console.log('- PORT:', process.env.PORT);
-console.log('- HOST:', process.env.HOST);
-console.log('- NGROK_URL:', process.env.NGROK_URL);
-console.log('- VITE_APP_URL:', process.env.VITE_APP_URL);
+const PORT = process.env.PORT || 8002;
+const HOST = process.env.HOST || '0.0.0.0';
 
 app.listen(PORT, HOST, () => {
-  console.log(`Server running on ${HOST}:${PORT}`);
-  console.log(`Server available at http://localhost:${PORT}`);
-  
-  if (process.env.NGROK_URL) {
-    console.log(`Server available via ngrok at ${process.env.NGROK_URL}`);
-  }
-  
-  console.log(`Tracking URL base: ${process.env.VITE_APP_URL || process.env.NGROK_URL || `http://localhost:${PORT}`}`);
-  console.log(`Make sure this URL is accessible from the internet for email tracking to work`);
-  console.log(`CORS is configured to allow requests from any origin`);
+  console.log(`Server running on http://${HOST}:${PORT}`);
+  console.log(`CRM API available at http://localhost:${PORT}/api/v1/crm`);
 });

@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Play, Download, ChevronDown, ChevronUp, Phone, PhoneOff, PhoneMissed } from 'lucide-react';
-import { supabase } from '../lib/supabase';
-import { getCallHistory } from '../lib/vapi';
+import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { getApiBaseUrl } from '../config/env';
 
 type CallHistoryProps = {
@@ -57,11 +56,10 @@ export default function CallHistory({ leadId, limit = 5, showAll = false, ngrokU
         // If leadId is provided, try to fetch from API first
         if (leadId) {
           try {
-            // Use the getApiBaseUrl utility
             const apiBaseUrl = getApiBaseUrl();
-            console.log(`Fetching call history with API base URL: ${apiBaseUrl}`);
-            
-            const response = await fetch(`${apiBaseUrl}/calls/history/${leadId}`);
+            const response = await fetch(`${apiBaseUrl}/calls/history/${leadId}`, {
+              credentials: 'include',
+            });
             if (response.ok) {
               const apiResponse = await response.json();
               if (apiResponse && apiResponse.success && apiResponse.data) {
@@ -71,9 +69,13 @@ export default function CallHistory({ leadId, limit = 5, showAll = false, ngrokU
               }
             }
           } catch (apiErr) {
-            console.warn('Failed to fetch from API, falling back to Supabase:', apiErr);
-            // Continue with Supabase fallback
+            if (!isSupabaseConfigured) throw apiErr;
           }
+        }
+
+        if (!isSupabaseConfigured) {
+          setCalls([]);
+          return;
         }
         
         // Fallback to Supabase direct query

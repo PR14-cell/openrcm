@@ -69,7 +69,7 @@ const EmailTracking: React.FC<EmailTrackingProps> = ({ leadSequenceId, stepId })
           null as string | null
         ) || undefined,
         clickedLinks: Object.values(
-          (clicks || []).reduce((acc, click) => {
+          (clicks || []).reduce((acc: Record<string, { url: string; clicks: number; lastClicked: string }>, click: any) => {
             if (!acc[click.url]) {
               acc[click.url] = {
                 url: click.url,

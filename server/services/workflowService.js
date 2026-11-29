@@ -1,4 +1,4 @@
-const { supabase } = require('../config/supabase.js');
+const { supabase, isSupabaseConfigured } = require('../config/supabase.js');
 const { sendEmail } = require('./emailService.js');
 const { placeCall } = require('./callService.js');
 
@@ -149,6 +149,9 @@ const retryWithBackoff = async (operation, retries = 0) => {
 };
 
 const processWorkflowSteps = async () => {
+  if (!isSupabaseConfigured) {
+    return;
+  }
   try {
     console.log('Starting workflow processing...');
     

@@ -1,70 +1,86 @@
-const { supabase } = require('../config/supabase.js');
+const { getDbClient, isSupabaseConfigured } = require('../config/supabase.js');
+const { db, getSetting, decryptCallingLead, decryptCallLog } = require('../db.js');
+const { encryptText } = require('../crypto.js');
+const crypto = require('crypto');
 const dotenv = require('dotenv');
 const { VapiClient } = require('@vapi-ai/server-sdk');
 const fetch = require('node-fetch');
-// Using our own UUID implementation
-// const { v4: uuidv4 } = require('uuid');
-const { createClient } = require('@supabase/supabase-js');
 
-// Simple UUID generator function to replace the uuid package
 function generateUUID() {
-  let dt = new Date().getTime();
-  const uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
-    const r = (dt + Math.random()*16)%16 | 0;
-    dt = Math.floor(dt/16);
-    return (c=='x' ? r : (r&0x3|0x8)).toString(16);
-  });
-  return uuid;
+  return crypto.randomUUID();
 }
 
 dotenv.config();
 
-// Create a service client to bypass Row-Level Security
-let supabaseServiceClient;
-try {
-  const supabaseUrl = process.env.VITE_SUPABASE_URL;
-  const supabaseKey = process.env.VITE_SUPABASE_SERVICE_ROLE_KEY;
-  
-  if (supabaseUrl && supabaseKey) {
-    supabaseServiceClient = createClient(supabaseUrl, supabaseKey);
-    console.log('Supabase service client initialized for call service');
-  } else {
-    console.warn('Missing Supabase service role key for bypassing RLS - falling back to regular client');
-  }
-} catch (error) {
-  console.error('Error initializing Supabase service client:', error);
+function getVapiConfig() {
+  const saved = getSetting('vapi', {});
+  return {
+    publicKey: saved.publicKey || saved.apiKey || process.env.VITE_VAPI_API_KEY || process.env.VAPI_API_KEY || '',
+    privateKey: saved.privateKey || process.env.VITE_VAPI_PRIVATE_KEY || process.env.VAPI_PRIVATE_KEY || '',
+    assistantId: saved.assistantId || process.env.VITE_VAPI_ASSISTANT_ID || process.env.VAPI_ASSISTANT_ID || '',
+    phoneNumberId: saved.phoneNumberId || process.env.VITE_VAPI_PHONE_NUMBER_ID || process.env.VAPI_PHONE_NUMBER_ID || '',
+  };
 }
 
-// Helper function to get the appropriate Supabase client
-const getDbClient = () => {
-  // Use service client to bypass RLS if available, otherwise use regular client
-  return supabaseServiceClient || supabase;
-};
+const initialVapi = getVapiConfig();
+const VAPI_PUBLIC_KEY = initialVapi.publicKey;
+const VAPI_PRIVATE_KEY = initialVapi.privateKey;
+const VAPI_ASSISTANT_ID = initialVapi.assistantId;
+const VAPI_PHONE_NUMBER_ID = initialVapi.phoneNumberId;
 
-// Get the VAPI API key from the environment, with more explicit fallback/validation
-const VAPI_PUBLIC_KEY = process.env.VITE_VAPI_API_KEY || process.env.VAPI_API_KEY || '0e0037b2-4158-480e-b6c3-969e07fa5d17'; // Public key for client-side
-const VAPI_PRIVATE_KEY = process.env.VITE_VAPI_PRIVATE_KEY || process.env.VAPI_PRIVATE_KEY || '8cb1acea-c543-4f99-b0ac-0b7dba16ca13'; // Private key for server-side
-const VAPI_BASE_URL = 'https://api.vapi.ai/call';
-
-// Debug environment variables
-console.log('Current env:', process.env.NODE_ENV);
-console.log('VAPI public key available:', !!VAPI_PUBLIC_KEY);
-console.log('VAPI public key starts with:', VAPI_PUBLIC_KEY ? VAPI_PUBLIC_KEY.substring(0, 8) + '...' : 'N/A');
-console.log('VAPI private key available:', !!VAPI_PRIVATE_KEY);
-console.log('VAPI private key starts with:', VAPI_PRIVATE_KEY ? VAPI_PRIVATE_KEY.substring(0, 8) + '...' : 'N/A');
-
-// VAPI configuration for outbound calls
-const VAPI_ASSISTANT_ID = process.env.VITE_VAPI_ASSISTANT_ID || process.env.VAPI_ASSISTANT_ID || '7d38bf23-7cc9-4a85-b8c1-a00ac9c20a16';
-const VAPI_PHONE_NUMBER_ID = process.env.VITE_VAPI_PHONE_NUMBER_ID || process.env.VAPI_PHONE_NUMBER_ID || 'ae2a1cd1-e8e7-4afd-a57e-99aef8d9e54e';
-
-// Initialize VAPI client with the PRIVATE key
-const vapiClient = new VapiClient({ 
-  apiKey: VAPI_PRIVATE_KEY.trim() // Use private key for server SDK
-});
-console.log('VAPI client initialized with private key');
+function getVapiClient() {
+  const cfg = getVapiConfig();
+  if (!cfg.privateKey) {
+    throw new Error('VAPI private key is not configured. Add VAPI settings in Admin Settings or .env.');
+  }
+  return { client: new VapiClient({ apiKey: cfg.privateKey.trim() }), cfg };
+}
 
 // Track call statuses in memory for quick access
 const callStatusMap = new Map();
+
+function localTodayDate() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function updateSqliteCallLead(callId, leadId, fields = {}) {
+  const now = new Date().toISOString();
+  let targetLead = null;
+  if (leadId) {
+    targetLead = db.prepare('SELECT * FROM calling_leads WHERE id = ?').get(leadId);
+  }
+  if (!targetLead && callId) {
+    targetLead = db.prepare('SELECT * FROM calling_leads WHERE vapi_call_id = ?').get(callId);
+  }
+  if (targetLead) {
+    const decrypted = decryptCallingLead(targetLead);
+    const nextNotes = fields.notes !== undefined
+      ? (decrypted.notes ? `${decrypted.notes}\n${fields.notes}` : fields.notes)
+      : decrypted.notes;
+    db.prepare(`
+      UPDATE calling_leads
+      SET vapi_call_id = COALESCE(NULLIF(?, ''), vapi_call_id),
+          call_status = COALESCE(NULLIF(?, ''), call_status),
+          recording_url = COALESCE(NULLIF(?, ''), recording_url),
+          transcript = COALESCE(NULLIF(?, ''), transcript),
+          notes = ?,
+          work_date = CASE WHEN work_date = '' THEN ? ELSE work_date END,
+          updated_at = ?
+      WHERE id = ?
+    `).run(
+      callId || '',
+      fields.call_status || '',
+      fields.recording_url || '',
+      fields.transcript ? encryptText(fields.transcript) : '',
+      encryptText(nextNotes || ''),
+      localTodayDate(),
+      now,
+      targetLead.id
+    );
+  }
+  return targetLead;
+}
 
 // Helper function to format phone numbers to E.164 standard
 const formatPhoneNumber = (phoneNumber) => {
@@ -97,23 +113,15 @@ const formatPhoneNumber = (phoneNumber) => {
  */
 const makeVapiCall = async (phoneNumber, leadId, callScript = null, options = {}) => {
   try {
-    // Ensure we use full URL for webhook
-    const appUrl = process.env.VITE_APP_URL || process.env.APP_URL;
-    const ngrokUrl = process.env.NGROK_URL;
-    const webhookUrl = ngrokUrl || (appUrl ? `${appUrl}/api/v1/calls/vapi-webhook` : null);
-    
-    console.log(`Using webhook URL: ${webhookUrl}`);
-    
-    // Format phone number to E.164 format if needed
-    let formattedPhoneNumber = phoneNumber;
-    if (!phoneNumber.startsWith('+')) {
-      formattedPhoneNumber = phoneNumber.startsWith('1') ? `+${phoneNumber}` : `+1${phoneNumber}`;
+    const { client, cfg } = getVapiClient();
+    if (!cfg.phoneNumberId || !cfg.assistantId) {
+      throw new Error('VAPI assistantId and phoneNumberId are required.');
     }
-    
-    // Initialize payload with required parameters
+
+    let formattedPhoneNumber = formatPhoneNumber(phoneNumber);
     const callPayload = {
-      phoneNumberId: process.env.VITE_VAPI_PHONE_NUMBER_ID,
-      assistantId: process.env.VITE_VAPI_ASSISTANT_ID,
+      phoneNumberId: cfg.phoneNumberId,
+      assistantId: cfg.assistantId,
       customer: {
         number: formattedPhoneNumber
       },
@@ -123,63 +131,44 @@ const makeVapiCall = async (phoneNumber, leadId, callScript = null, options = {}
         timestamp: new Date().toISOString()
       }
     };
-    
-    // The 'server' property is no longer supported in the API
-    // Removing webhook configuration that was causing the error
-    
-    console.log(`Attempting to call ${formattedPhoneNumber} for lead ${leadId}...`);
-    
-    // Try the SDK first
+
+    let call;
     try {
-      console.log('Using VAPI SDK...');
-      const call = await vapiClient.calls.create(callPayload);
-      
-      // Update any existing tracking records with call_id
-      await getDbClient()
-        .from('call_tracking')
-        .update({
-          call_id: call.id,
-          status: call.status
-        })
-        .eq('lead_id', leadId)
-        .is('call_id', null);
-      
-      console.log(`Call created successfully with SDK. Call ID: ${call.id}`);
-      return call;
+      call = await client.calls.create(callPayload);
     } catch (sdkError) {
-      console.error('SDK call failed, falling back to direct API:', sdkError);
-      
-      // Fallback to direct API call
-      const apiEndpoint = 'https://api.vapi.ai/call/';
-      const apiResponse = await fetch(apiEndpoint, {
+      const apiResponse = await fetch('https://api.vapi.ai/call/', {
         method: 'POST',
         headers: {
-          'Authorization': `Bearer ${process.env.VITE_VAPI_PRIVATE_KEY}`,
+          'Authorization': `Bearer ${cfg.privateKey}`,
           'Content-Type': 'application/json'
         },
         body: JSON.stringify(callPayload)
       });
-      
       if (!apiResponse.ok) {
         const errorText = await apiResponse.text();
         throw new Error(`API call failed with status ${apiResponse.status}: ${errorText}`);
       }
-      
-      const call = await apiResponse.json();
-      
-      // Update any existing tracking records with call_id
+      call = await apiResponse.json();
+    }
+
+    callStatusMap.set(call.id, {
+      call_id: call.id,
+      lead_id: leadId,
+      status: call.status || 'queued',
+      updated_at: new Date().toISOString()
+    });
+
+    if (isSupabaseConfigured) {
       await getDbClient()
         .from('call_tracking')
-        .update({
-          call_id: call.id,
-          status: call.status
-        })
+        .update({ call_id: call.id, status: call.status })
         .eq('lead_id', leadId)
         .is('call_id', null);
-      
-      console.log(`Call created successfully with direct API. Call ID: ${call.id}`);
-      return call;
+    } else if (leadId) {
+      updateSqliteCallLead(call.id, leadId, { call_status: 'Attempted / No Answer' });
     }
+
+    return call;
   } catch (error) {
     console.error('Error making VAPI call:', error);
     throw error;
@@ -188,64 +177,27 @@ const makeVapiCall = async (phoneNumber, leadId, callScript = null, options = {}
 
 /**
  * Place an outbound call using VAPI (Voice AI API)
- * @param {string} phone_number - The phone number to call
- * @param {string} lead - The lead object or ID
- * @param {string} script - The call script configuration (not used - using VAPI assistant config)
- * @returns {object} - The call tracking information
  */
 const placeCall = async (phone_number, lead, script) => {
   try {
-    console.log(`Call request received for ${phone_number}`, {
-      lead_id: typeof lead === 'object' ? lead.id : lead,
-      lead_sequence_id: undefined,
-      step_id: undefined
-    });
-    
-    // Normalize the lead parameter - ensure we have both lead ID and lead data
-    let leadId, leadData;
-    if (typeof lead === 'object') {
-      leadId = lead.id;
-      leadData = lead;
-    } else {
-      leadId = lead;
-      // You might want to fetch lead data here if needed
-    }
-    
-    console.log(`Attempting to create VAPI call...`);
-    
-    // Get the base URL from environment variables
-    const baseURL = process.env.NGROK_URL || process.env.VITE_APP_URL || `http://localhost:${process.env.PORT || 8002}`;
-    console.log(`Using webhook URL: ${baseURL}`);
-    
-    // Create a record in the database to track this call
-    let callTracking;
-    try {
-      const { data, error } = await getDbClient()
-        .from('call_tracking')
-        .insert({
-          lead_id: leadId,  // Use leadId instead of the entire lead object
-          status: 'pending',
-          tracking_id: generateUUID()
-        })
-        .select()
-        .single();
-      
-      if (error) {
-        console.log('Error creating call tracking record:', error);
-      } else {
-        callTracking = data;
-        console.log('Call tracking record created:', callTracking);
+    const leadId = typeof lead === 'object' ? lead.id : lead;
+
+    if (isSupabaseConfigured) {
+      try {
+        await getDbClient()
+          .from('call_tracking')
+          .insert({
+            lead_id: leadId,
+            status: 'pending',
+            tracking_id: generateUUID()
+          });
+      } catch (error) {
+        console.warn('Error creating call tracking record:', error.message);
       }
-    } catch (error) {
-      console.log('Error creating call tracking record:', error);
     }
-    
-    // Proceed with the call even if tracking fails
-    console.log(`Attempting to call ${phone_number} for lead ${typeof leadData === 'object' ? leadData.id : lead}...`);
-    
-    // Make the call using our enhanced helper function
+
     const callData = await makeVapiCall(phone_number, leadId, script);
-    
+
     return {
       success: true,
       call_id: callData.id,
@@ -263,92 +215,125 @@ const placeCall = async (phone_number, lead, script) => {
 
 /**
  * Handle call webhook from VAPI (conversation updates)
- * @param {object} webhookData - The webhook data from VAPI
  */
 const handleVapiWebhook = async (webhookData) => {
   try {
-    console.log('Processing VAPI webhook:', JSON.stringify(webhookData, null, 2));
-    
     if (!webhookData || !webhookData.message) {
-      console.error('Invalid webhook data format');
       return { error: 'Invalid webhook data format' };
     }
-    
+
     const { message } = webhookData;
     const { type, call } = message;
-    
+
     if (!call || !call.id) {
-      console.error('Missing call information in webhook');
       return { error: 'Missing call information' };
     }
-    
+
+    const leadId = call.metadata?.lead_id || null;
+
+    if (!isSupabaseConfigured) {
+      const existingStatus = callStatusMap.get(call.id) || {};
+      if (type === 'status-update') {
+        const st = message.status || call.status || 'unknown';
+        callStatusMap.set(call.id, { ...existingStatus, call_id: call.id, lead_id: leadId, status: st, updated_at: new Date().toISOString() });
+      } else if (type === 'end-of-call-report') {
+        const recordingUrl = message.recordingUrl || message.artifact?.recordingUrl || '';
+        const transcript = message.transcript || message.artifact?.transcript || '';
+        const summary = message.summary || '';
+        const duration = Number(message.durationSeconds || 0);
+        callStatusMap.set(call.id, {
+          ...existingStatus,
+          call_id: call.id,
+          lead_id: leadId,
+          status: 'completed',
+          recording_url: recordingUrl,
+          summary,
+          ended_reason: message.endedReason || '',
+          updated_at: new Date().toISOString()
+        });
+        const target = updateSqliteCallLead(call.id, leadId, {
+          recording_url: recordingUrl,
+          transcript,
+          notes: summary ? `AI Summary: ${summary}` : undefined
+        });
+        if (target) {
+          const today = localTodayDate();
+          const alreadyToday = db.prepare('SELECT id FROM call_logs WHERE calling_lead_id = ? AND work_date = ? LIMIT 1').get(target.id, today);
+          db.prepare(`
+            INSERT INTO call_logs (id, calling_lead_id, worked_by, work_date, follow_up_date, call_status, notes, counted_as_production, source, duration, recording_url, transcript, created_at)
+            VALUES (?, ?, ?, ?, '', ?, ?, ?, 'vapi', ?, ?, ?, ?)
+          `).run(
+            generateUUID(),
+            target.id,
+            'AI Dialer',
+            today,
+            'Attempted / No Answer',
+            encryptText(summary || 'AI call completed'),
+            alreadyToday ? 0 : 1,
+            duration,
+            recordingUrl,
+            encryptText(transcript),
+            new Date().toISOString()
+          );
+        }
+      } else if (type === 'hang') {
+        updateSqliteCallLead(call.id, leadId, { notes: 'AI hang detected during call' });
+      }
+      return { success: true };
+    }
+
     // First, find the call tracking record to associate with a lead
     const { data: trackingData, error: trackingError } = await getDbClient()
       .from('call_tracking')
       .select('*')
       .eq('call_id', call.id)
       .single();
-      
+
     if (trackingError) {
-      console.error(`Call tracking record not found for call ID ${call.id}:`, trackingError);
-      // Try to extract lead ID from metadata if available
-      const leadId = call.metadata?.lead_id;
-      if (!leadId) {
+      const resolvedLeadId = call.metadata?.lead_id;
+      if (!resolvedLeadId) {
         return { error: 'Could not determine lead ID for call' };
       }
-      
-      // Create a new tracking record since one doesn't exist
-      const { data: newTracking, error: newError } = await getDbClient()
+      const { error: newError } = await getDbClient()
         .from('call_tracking')
         .insert({
           call_id: call.id,
-          lead_id: leadId,
+          lead_id: resolvedLeadId,
           status: call.status,
           created_at: new Date().toISOString(),
           started_at: call.startedAt || null,
           completed_at: null
-        })
-        .select()
-        .single();
-        
+        });
       if (newError) {
-        console.error('Failed to create call tracking record:', newError);
         return { error: 'Failed to track call' };
       }
     }
-    
-    // Get tracking record (either existing or newly created)
+
     const { data: currentTracking } = await getDbClient()
       .from('call_tracking')
       .select('*')
       .eq('call_id', call.id)
       .single();
-    
-    const leadId = currentTracking?.lead_id || call.metadata?.lead_id;
-    
-    if (!leadId) {
-      console.error('Could not determine lead ID for call');
+
+    const resolvedLead = currentTracking?.lead_id || call.metadata?.lead_id;
+    if (!resolvedLead) {
       return { error: 'Could not determine lead ID for call' };
     }
-    
-    // Process different webhook event types
+
     switch (type) {
       case 'status-update':
-        await handleStatusUpdate(message, currentTracking, leadId);
+        await handleStatusUpdate(message, currentTracking, resolvedLead);
         break;
-        
       case 'end-of-call-report':
-        await handleEndOfCallReport(message, currentTracking, leadId);
+        await handleEndOfCallReport(message, currentTracking, resolvedLead);
         break;
-        
       case 'hang':
-        await handleHangNotification(message, currentTracking, leadId);
+        await handleHangNotification(message, currentTracking, resolvedLead);
         break;
-        
       default:
-        console.log(`Unhandled webhook type: ${type}`);
+        break;
     }
-    
+
     return { success: true };
   } catch (error) {
     console.error('Error processing webhook:', error);
@@ -450,24 +435,28 @@ const handleHangNotification = async (message, tracking, leadId) => {
  * @param {string} callId - The ID of the call
  */
 const getCallStatus = async (callId) => {
-  // First check in-memory map for quick access
   if (callStatusMap.has(callId)) {
     return callStatusMap.get(callId);
   }
-  
-  // Otherwise check the database
+  if (!isSupabaseConfigured) {
+    const leadRow = db.prepare('SELECT * FROM calling_leads WHERE vapi_call_id = ?').get(callId);
+    if (!leadRow) return null;
+    const dec = decryptCallingLead(leadRow);
+    return {
+      call_id: callId,
+      lead_id: dec.id,
+      status: dec.call_status,
+      recording_url: dec.recording_url,
+      updated_at: dec.updated_at
+    };
+  }
   try {
     const { data, error } = await getDbClient()
       .from('call_tracking')
       .select('*')
       .eq('call_id', callId)
       .single();
-    
-    if (error) {
-      console.error('Error fetching call status:', error);
-      return null;
-    }
-    
+    if (error) return null;
     return data;
   } catch (error) {
     console.error('Error in getCallStatus:', error);
@@ -531,6 +520,36 @@ const testVapiConfiguration = async (phoneNumber) => {
  */
 const getLeadCallStatus = async (leadId) => {
   try {
+    if (!isSupabaseConfigured) {
+      const logs = db
+        .prepare('SELECT * FROM call_logs WHERE calling_lead_id = ? ORDER BY created_at DESC')
+        .all(leadId)
+        .map(decryptCallLog);
+      if (!logs || logs.length === 0) {
+        return { has_been_called: false };
+      }
+      const last = logs[0];
+      return {
+        has_been_called: true,
+        last_call: {
+          id: last.id,
+          status: last.call_status || 'completed',
+          timestamp: last.created_at,
+          recording_url: last.recording_url || null,
+          transcript: last.transcript || null,
+          notes: last.notes || null,
+          success: true
+        },
+        all_calls: logs.map((c) => ({
+          id: c.id,
+          status: c.call_status || 'completed',
+          timestamp: c.created_at,
+          recording_url: c.recording_url || null,
+          success: true
+        }))
+      };
+    }
+
     // Find any call tracking records for this lead
     const { data: callData, error } = await getDbClient()
       .from('call_tracking')
@@ -598,6 +617,54 @@ const getLeadCallStatus = async (leadId) => {
  */
 const markLeadAsCalled = async (leadId, callDetails = {}) => {
   try {
+    if (!isSupabaseConfigured) {
+      const now = new Date().toISOString();
+      const today = localTodayDate();
+      if (callDetails.reset) {
+        db.prepare("DELETE FROM call_logs WHERE calling_lead_id = ? AND source = 'manual'").run(leadId);
+        db.prepare("UPDATE calling_leads SET call_status = 'Not Called', work_date = '', updated_at = ? WHERE id = ?").run(now, leadId);
+        return { success: true, called: false, reset: true };
+      }
+      const existing = db.prepare('SELECT * FROM calling_leads WHERE id = ?').get(leadId);
+      if (!existing) {
+        return { error: 'Lead not found' };
+      }
+      const notes = callDetails.notes || 'Manually marked as called';
+      const alreadyToday = db.prepare('SELECT id FROM call_logs WHERE calling_lead_id = ? AND work_date = ? LIMIT 1').get(leadId, today);
+      const logId = generateUUID();
+      db.prepare(`
+        UPDATE calling_leads
+        SET call_status = ?, work_date = ?, notes = ?, updated_at = ?
+        WHERE id = ?
+      `).run('Attempted / No Answer', today, encryptText(notes), now, leadId);
+      db.prepare(`
+        INSERT INTO call_logs (id, calling_lead_id, worked_by, work_date, follow_up_date, call_status, notes, counted_as_production, source, transcript, created_at)
+        VALUES (?, ?, ?, ?, '', ?, ?, ?, 'manual', ?, ?)
+      `).run(
+        logId,
+        leadId,
+        callDetails.workedBy || 'Team',
+        today,
+        'Attempted / No Answer',
+        encryptText(notes),
+        alreadyToday ? 0 : 1,
+        encryptText(callDetails.conversationNotes || ''),
+        now
+      );
+      return {
+        success: true,
+        called: true,
+        lastCall: {
+          id: logId,
+          status: 'completed',
+          calledAt: now,
+          completedAt: now,
+          manual: true,
+          notes
+        }
+      };
+    }
+
     console.log(`Marking lead ${leadId} as called with details:`, callDetails);
     
     // Check if this is a reset operation
@@ -693,15 +760,24 @@ const markLeadAsCalled = async (leadId, callDetails = {}) => {
 
 // Handle call status webhook
 const handleCallStatus = async (webhookData) => {
-  console.log('Processing call status webhook:', webhookData);
   try {
-    const { CallSid, CallStatus, From, To } = webhookData;
-    
+    const { CallSid, CallStatus } = webhookData;
+
     if (!CallSid) {
-      console.error('Missing CallSid in webhook data');
       return { error: 'Missing required data' };
     }
-    
+
+    if (!isSupabaseConfigured) {
+      const normalized = String(CallStatus || '').toLowerCase();
+      callStatusMap.set(CallSid, { call_id: CallSid, status: normalized, updated_at: new Date().toISOString() });
+      updateSqliteCallLead(CallSid, null, {
+        call_status: normalized === 'failed' || normalized === 'busy' || normalized === 'no-answer'
+          ? 'Attempted / No Answer'
+          : undefined
+      });
+      return { success: true };
+    }
+
     // Update the call tracking record with the new status
     const { data, error } = await getDbClient()
       .from('call_tracking')
@@ -727,15 +803,18 @@ const handleCallStatus = async (webhookData) => {
 
 // Handle recording webhook
 const handleRecording = async (webhookData) => {
-  console.log('Processing recording webhook:', webhookData);
   try {
-    const { CallSid, RecordingUrl, RecordingStatus } = webhookData;
-    
+    const { CallSid, RecordingUrl } = webhookData;
+
     if (!CallSid || !RecordingUrl) {
-      console.error('Missing required data in recording webhook');
       return { error: 'Missing required data' };
     }
-    
+
+    if (!isSupabaseConfigured) {
+      updateSqliteCallLead(CallSid, null, { recording_url: RecordingUrl });
+      return { success: true };
+    }
+
     // Update the call tracking record with the recording URL
     const { data, error } = await getDbClient()
       .from('call_tracking')

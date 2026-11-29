@@ -132,7 +132,7 @@ const SequenceWorkflow: React.FC<SequenceWorkflowProps> = ({
                       stepId={step.id}
                       isCompleted={!!completion}
                       notes={completion?.notes}
-                      onComplete={onStepComplete}
+                      onComplete={onStepComplete || (() => {})}
                     />
                   )}
                 </div>

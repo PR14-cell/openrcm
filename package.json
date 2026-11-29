@@ -5,10 +5,11 @@
   "type": "commonjs",
   "scripts": {
     "dev": "concurrently \"vite\" \"node server/index.js\"",
+    "start": "node server/index.js",
     "server": "node server/index.js",
     "client": "vite",
     "build": "tsc && vite build",
-    "lint": "eslint .",
+    "lint": "tsc --noEmit",
     "preview": "vite preview",
     "setup-ngrok": "node setup-ngrok.js"
   },
