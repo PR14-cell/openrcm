@@ -1,7 +1,7 @@
 services:
   opencrm:
     build:
-      context: .
+      context: https://github.com/PR14-cell/openrcm.git#main
       dockerfile: Dockerfile
     container_name: opencrm
     restart: unless-stopped
