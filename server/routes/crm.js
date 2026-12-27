@@ -252,39 +252,68 @@ router.get('/buckets/summary', (req, res) => {
     const members = db.prepare('SELECT * FROM team_members WHERE active = 1 ORDER BY name ASC').all().map(sanitizeUser);
     const visibleMembers = req.user.role === 'admin' ? members : members.filter((m) => m.id === req.user.id);
 
+    // Build lookup maps by user ID and lowercased name to match each lead to one bucket in 2 aggregate queries
+    const idToSummary = new Map();
+    const nameToSummary = new Map();
     const summaries = visibleMembers.map((m) => {
-      const emailTotal = db.prepare('SELECT COUNT(*) as c FROM email_leads WHERE assigned_user_id = ? OR LOWER(assigned_to) = ?')
-        .get(m.id, m.name.toLowerCase()).c;
-      const callingTotal = db.prepare('SELECT COUNT(*) as c FROM calling_leads WHERE assigned_user_id = ? OR LOWER(assigned_to) = ?')
-        .get(m.id, m.name.toLowerCase()).c;
-      const callingRemaining = db.prepare("SELECT COUNT(*) as c FROM calling_leads WHERE (assigned_user_id = ? OR LOWER(assigned_to) = ?) AND call_status = 'Not Called'")
-        .get(m.id, m.name.toLowerCase()).c;
-      const interested = db.prepare("SELECT COUNT(*) as c FROM calling_leads WHERE (assigned_user_id = ? OR LOWER(assigned_to) = ?) AND call_status IN ('Interested', 'Meeting Booked')")
-        .get(m.id, m.name.toLowerCase()).c;
-
-      return {
+      const s = {
         user_id: m.id,
         name: m.name,
         role: m.role,
-        email_count: emailTotal,
-        calling_count: callingTotal,
-        calling_unworked: callingRemaining,
-        interested_count: interested,
+        email_count: 0,
+        calling_count: 0,
+        calling_unworked: 0,
+        interested_count: 0,
       };
+      idToSummary.set(m.id, s);
+      nameToSummary.set(m.name.toLowerCase(), s);
+      return s;
     });
 
-    const unassignedEmail = req.user.role === 'admin'
-      ? db.prepare("SELECT COUNT(*) as c FROM email_leads WHERE assigned_user_id = '' AND assigned_to = ''").get().c
-      : 0;
-    const unassignedCalling = req.user.role === 'admin'
-      ? db.prepare("SELECT COUNT(*) as c FROM calling_leads WHERE assigned_user_id = '' AND assigned_to = ''").get().c
-      : 0;
+    const matchBucket = (uid, name) =>
+      (uid && idToSummary.get(uid)) || (name && nameToSummary.get(String(name).toLowerCase())) || null;
+
+    let unassignedEmail = 0;
+    const emailAgg = db
+      .prepare('SELECT assigned_user_id, LOWER(assigned_to) as assigned_name, COUNT(*) as c FROM email_leads GROUP BY assigned_user_id, LOWER(assigned_to)')
+      .all();
+    for (const row of emailAgg) {
+      const target = matchBucket(row.assigned_user_id, row.assigned_name);
+      if (target) target.email_count += row.c;
+      else if (!row.assigned_user_id && !row.assigned_name) unassignedEmail += row.c;
+    }
+
+    let unassignedCalling = 0;
+    const callingAgg = db
+      .prepare(`
+        SELECT assigned_user_id,
+               LOWER(assigned_to) as assigned_name,
+               COUNT(*) as total_c,
+               SUM(CASE WHEN call_status = 'Not Called' THEN 1 ELSE 0 END) as unworked_c,
+               SUM(CASE WHEN call_status IN ('Interested', 'Meeting Booked') THEN 1 ELSE 0 END) as interested_c
+        FROM calling_leads
+        GROUP BY assigned_user_id, LOWER(assigned_to)
+      `)
+      .all();
+    for (const row of callingAgg) {
+      const target = matchBucket(row.assigned_user_id, row.assigned_name);
+      if (target) {
+        target.calling_count += row.total_c;
+        target.calling_unworked += row.unworked_c || 0;
+        target.interested_count += row.interested_c || 0;
+      } else if (!row.assigned_user_id && !row.assigned_name) {
+        unassignedCalling += row.total_c;
+      }
+    }
 
     res.json({
       success: true,
       data: {
         buckets: summaries,
-        unassigned: { email_count: unassignedEmail, calling_count: unassignedCalling },
+        unassigned: {
+          email_count: req.user.role === 'admin' ? unassignedEmail : 0,
+          calling_count: req.user.role === 'admin' ? unassignedCalling : 0,
+        },
       },
     });
   } catch (err) {

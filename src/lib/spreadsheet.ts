@@ -1,4 +1,3 @@
-import * as XLSX from 'xlsx';
 import type { CallingLead, EmailLead, TeamProductionStat } from '../types/crm';
 
 export interface FieldDefinition {
@@ -38,6 +37,7 @@ export const CALLING_IMPORT_FIELDS: FieldDefinition[] = [
 ];
 
 export async function parseSpreadsheetFile(file: File): Promise<{ headers: string[]; rows: Record<string, any>[] }> {
+  const XLSX = await import('xlsx');
   const buffer = await file.arrayBuffer();
   const workbook = XLSX.read(new Uint8Array(buffer), { type: 'array', cellDates: true });
   const sheetName = workbook.SheetNames[0];
@@ -95,7 +95,8 @@ export function applyColumnMapping(
   });
 }
 
-function downloadWorkbook(data: Record<string, any>[], filename: string, format: 'xlsx' | 'csv') {
+async function downloadWorkbook(data: Record<string, any>[], filename: string, format: 'xlsx' | 'csv') {
+  const XLSX = await import('xlsx');
   const worksheet = XLSX.utils.json_to_sheet(data);
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Data');
@@ -170,11 +171,12 @@ export function downloadImportTemplate(type: 'email' | 'calling') {
         'Last Name': 'Doe',
         'Email': 'jane.doe@exampleclinic.com',
         'Company Name': 'Example Dental Clinic',
+        'Address': '123 Main St, Austin TX',
         'Website': 'https://exampleclinic.com',
         'Ph#': '+1-555-234-5678',
       },
     ];
-    downloadWorkbook(sample, 'email_leads_template', 'xlsx');
+    void downloadWorkbook(sample, 'email_leads_template', 'xlsx');
   } else {
     const sample = [
       {
@@ -183,6 +185,7 @@ export function downloadImportTemplate(type: 'email' | 'calling') {
         'Last Name': 'Smith',
         'Email': 'john.smith@smithcare.com',
         'Company Name': 'Smith Medical Care',
+        'Address': '200 Oak Ave, Austin TX',
         'Website': 'https://smithcare.com',
         'Ph#': '+1-555-876-5432',
         'Notes': 'Spoke with front desk, requested callback next week',
@@ -192,6 +195,6 @@ export function downloadImportTemplate(type: 'email' | 'calling') {
         'Call Status': 'Callback Scheduled',
       },
     ];
-    downloadWorkbook(sample, 'cold_calling_leads_template', 'xlsx');
+    void downloadWorkbook(sample, 'cold_calling_leads_template', 'xlsx');
   }
 }

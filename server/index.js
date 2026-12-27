@@ -8,7 +8,8 @@ const callRoutes = require('./routes/calls.js');
 const crmRoutes = require('./routes/crm.js');
 const { authRouter, requireAuth } = require('./auth.js');
 const { processWorkflowSteps } = require('./services/workflowService.js');
-require('./db.js'); // Ensure SQLite database & encryption initialize on boot
+const { isSupabaseConfigured } = require('./config/supabase.js');
+const { db } = require('./db.js'); // Ensure SQLite database & encryption initialize on boot
 
 dotenv.config();
 
@@ -148,13 +149,31 @@ app.use((err, req, res, next) => {
   });
 });
 
-setInterval(processWorkflowSteps, 60000);
-processWorkflowSteps();
+const workflowTimer = isSupabaseConfigured ? setInterval(processWorkflowSteps, 60000) : null;
+if (isSupabaseConfigured) {
+  processWorkflowSteps();
+}
 
 const PORT = process.env.PORT || 8002;
 const HOST = process.env.HOST || '0.0.0.0';
 
-app.listen(PORT, HOST, () => {
+const server = app.listen(PORT, HOST, () => {
   console.log(`Server running on http://${HOST}:${PORT}`);
   console.log(`CRM API available at http://localhost:${PORT}/api/v1/crm`);
 });
+
+function shutdown(signal) {
+  console.log(`Received ${signal}, shutting down cleanly...`);
+  if (workflowTimer) clearInterval(workflowTimer);
+  server.close(() => {
+    try { db.close(); } catch (_) {}
+    process.exit(0);
+  });
+  setTimeout(() => {
+    try { db.close(); } catch (_) {}
+    process.exit(0);
+  }, 3000).unref();
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

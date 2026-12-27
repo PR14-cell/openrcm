@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Mail, Eye, MousePointer, AlertTriangle } from 'lucide-react';
-import { supabase } from '../../lib/supabase';
+import { supabase, isSupabaseConfigured } from '../../lib/supabase';
 
 interface EmailTrackingProps {
   leadSequenceId: string;
@@ -36,6 +36,10 @@ const EmailTracking: React.FC<EmailTrackingProps> = ({ leadSequenceId, stepId })
   }, [leadSequenceId, stepId]);
 
   const fetchTrackingStats = async () => {
+    if (!isSupabaseConfigured) {
+      setLoading(false);
+      return;
+    }
     try {
       // Get email tracking data
       const { data: tracking, error: trackingError } = await supabase

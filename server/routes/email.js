@@ -43,17 +43,8 @@ router.post('/test', async (req, res) => {
 router.get('/open/:trackingId', async (req, res) => {
   try {
     const trackingId = req.params.trackingId;
-    console.log(`==== EMAIL OPEN REQUEST ====`);
-    console.log(`Received email open tracking request for ID: ${trackingId}`);
-    console.log(`Request headers:`, req.headers);
-    console.log(`Request IP: ${req.ip}`);
-    console.log(`Request path: ${req.path}`);
-    console.log(`Request query:`, req.query);
-    console.log(`==== END EMAIL OPEN REQUEST ====`);
-    
     await handleOpen(trackingId);
-    
-    // Return a 1x1 transparent GIF
+
     const pixel = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
     res.writeHead(200, {
       'Content-Type': 'image/gif',
@@ -63,10 +54,8 @@ router.get('/open/:trackingId', async (req, res) => {
       'Expires': '0'
     });
     res.end(pixel);
-    console.log(`Successfully served tracking pixel for ID: ${trackingId}`);
   } catch (error) {
     console.error('Error tracking open:', error);
-    // Still return a pixel to avoid breaking the email client
     const pixel = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
     res.writeHead(200, {
       'Content-Type': 'image/gif',
@@ -83,22 +72,12 @@ router.get('/click/:trackingId', async (req, res) => {
     const userAgent = req.headers['user-agent'];
     const ipAddress = req.ip;
 
-    console.log(`==== EMAIL CLICK REQUEST ====`);
-    console.log(`Received link click tracking request for ID: ${trackingId}, URL: ${url}`);
-    console.log(`User agent: ${userAgent}, IP: ${ipAddress}`);
-    console.log(`Request headers:`, req.headers);
-    console.log(`Request path: ${req.path}`);
-    console.log(`Request query:`, req.query);
-    console.log(`==== END EMAIL CLICK REQUEST ====`);
-
     await handleClick(trackingId, url, userAgent, ipAddress);
-    
+
     const decodedUrl = decodeURIComponent(url);
-    console.log(`Redirecting to: ${decodedUrl}`);
     res.redirect(decodedUrl);
   } catch (error) {
     console.error('Error tracking click:', error);
-    // Still redirect to avoid breaking the user experience
     if (req.query.url) {
       res.redirect(decodeURIComponent(req.query.url));
     } else {

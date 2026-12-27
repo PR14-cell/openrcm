@@ -4,7 +4,6 @@ const { encryptText } = require('../crypto.js');
 const crypto = require('crypto');
 const dotenv = require('dotenv');
 const { VapiClient } = require('@vapi-ai/server-sdk');
-const fetch = require('node-fetch');
 
 function generateUUID() {
   return crypto.randomUUID();

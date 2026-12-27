@@ -31,27 +31,32 @@ setTimeout(checkTrackingDomain, 5000);
 const MAX_RETRIES = 3;
 const RETRY_DELAY = 1000; // 1 second
 
+const MAX_LOCAL_TRACKING_IDS = 1000;
+
 // In-memory store for local tracking events
 const localTrackingStore = {
   opens: new Map(),
   clicks: new Map()
 };
 
-// Helper to add a local tracking event
+// Helper to add a local tracking event (bounded to prevent unbounded memory growth)
 const addLocalTrackingEvent = (type, trackingId, data = {}) => {
   const store = type === 'open' ? localTrackingStore.opens : localTrackingStore.clicks;
-  
+
   if (!store.has(trackingId)) {
+    if (store.size >= MAX_LOCAL_TRACKING_IDS) {
+      const oldestKey = store.keys().next().value;
+      store.delete(oldestKey);
+    }
     store.set(trackingId, []);
   }
-  
-  store.get(trackingId).push({
+
+  const list = store.get(trackingId);
+  list.push({
     timestamp: new Date().toISOString(),
     ...data
   });
-  
-  console.log(`Added local ${type} tracking event for ID: ${trackingId}`);
-  console.log(`Current ${type} events for this ID:`, store.get(trackingId));
+  if (list.length > 50) list.shift();
 };
 
 // Helper to get local tracking events

@@ -13,6 +13,11 @@ const WINDOW_MS = 15 * 60 * 1000;
 
 function checkRateLimit(key) {
   const now = Date.now();
+  if (loginAttempts.size > 500) {
+    for (const [k, v] of loginAttempts) {
+      if (now - v.firstAt > WINDOW_MS) loginAttempts.delete(k);
+    }
+  }
   const entry = loginAttempts.get(key);
   if (!entry || now - entry.firstAt > WINDOW_MS) {
     loginAttempts.set(key, { count: 1, firstAt: now });

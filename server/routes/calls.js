@@ -15,7 +15,6 @@ const { supabase, getDbClient, isSupabaseConfigured } = require('../config/supab
 const { db, decryptCallingLead, decryptEmailLead, decryptCallLog } = require('../db.js');
 const { encryptText } = require('../crypto.js');
 const callValidation = require('../middleware/callValidation');
-const { Call, CallHistory } = require('../models');
 const { saveSequenceStep } = require('../services/workflowService');
 require('dotenv').config();
 
@@ -109,15 +108,6 @@ const processScript = (script, lead) => {
  */
 router.post('/', async (req, res) => {
   try {
-    // Log the entire request for debugging
-    console.log('Received request to /api/v1/calls:');
-    console.log('- Headers:', req.headers);
-    console.log('- Origin:', req.headers.origin);
-    console.log('- Path:', req.path);
-    console.log('- Method:', req.method);
-    console.log('- Body:', JSON.stringify(req.body, null, 2));
-    
-    // Add CORS headers
     addCorsHeaders(res, req.headers.origin);
     
     const { phone_number, lead, script, lead_sequence_id, step_id } = req.body;
@@ -953,23 +943,4 @@ router.get('/cors-check', (req, res) => {
   });
 });
 
-// Debug route for API path recognition testing
-router.post('/debug', (req, res) => {
-  // Add CORS headers
-  addCorsHeaders(res, req.headers.origin);
-  
-  console.log('Debug call API request received:');
-  console.log('- Headers:', req.headers);
-  console.log('- Body:', req.body);
-  
-  return res.json({
-    success: true,
-    message: 'Debug call API request received',
-    requestDetails: {
-      headers: req.headers,
-      body: req.body
-    }
-  });
-});
-
-module.exports = router; 
+module.exports = router;

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Check, X } from 'lucide-react';
-import { supabase } from '../../lib/supabase';
+import { supabase, isSupabaseConfigured } from '../../lib/supabase';
 
 interface StepCompletionProps {
   leadSequenceId: string;
@@ -22,6 +22,11 @@ const StepCompletion: React.FC<StepCompletionProps> = ({
   const [loading, setLoading] = useState(false);
 
   const handleComplete = async () => {
+    if (!isSupabaseConfigured) {
+      onComplete();
+      setIsEditing(false);
+      return;
+    }
     setLoading(true);
     try {
       if (!isCompleted) {
