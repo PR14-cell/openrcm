@@ -1,6 +1,7 @@
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
+const zlib = require('zlib');
 const cors = require('cors');
 const dotenv = require('dotenv');
 const emailRoutes = require('./routes/email.js');
@@ -86,6 +87,32 @@ app.options('*', cors(corsOptionsDelegate));
 
 app.use(express.json({ limit: '25mb' }));
 
+// Lightweight gzip compression for JSON payloads > 1 KB without extra dependencies
+app.use((req, res, next) => {
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  if (!acceptEncoding.includes('gzip')) return next();
+
+  const origJson = res.json.bind(res);
+  res.json = (body) => {
+    const raw = JSON.stringify(body);
+    if (Buffer.byteLength(raw) < 1024) {
+      return origJson(body);
+    }
+    zlib.gzip(raw, (err, compressed) => {
+      if (err || res.headersSent) {
+        return origJson(body);
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Length', compressed.length);
+      res.end(compressed);
+    });
+    return res;
+  };
+  next();
+});
+
 // Public auth routes
 app.use('/api/v1/auth', authRouter);
 
@@ -133,6 +160,7 @@ app.get('/api/health', (req, res) => {
 
 const distPath = path.resolve(__dirname, '..', 'dist');
 if (fs.existsSync(distPath)) {
+  app.use('/assets', express.static(path.join(distPath, 'assets'), { maxAge: '7d', immutable: true }));
   app.use(express.static(distPath));
   app.get('*', (req, res, next) => {
     if (req.path.startsWith('/api')) return next();

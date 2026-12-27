@@ -212,13 +212,19 @@ function initDb() {
     CREATE INDEX IF NOT EXISTS idx_email_leads_email_hash ON email_leads(email_hash);
     CREATE INDEX IF NOT EXISTS idx_email_leads_bucket ON email_leads(assigned_user_id);
     CREATE INDEX IF NOT EXISTS idx_email_leads_status ON email_leads(lead_status);
+    CREATE INDEX IF NOT EXISTS idx_email_leads_created ON email_leads(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_calling_leads_phone_hash ON calling_leads(phone_hash);
     CREATE INDEX IF NOT EXISTS idx_calling_leads_bucket ON calling_leads(assigned_user_id);
     CREATE INDEX IF NOT EXISTS idx_calling_leads_status ON calling_leads(call_status);
     CREATE INDEX IF NOT EXISTS idx_calling_leads_worked_by ON calling_leads(worked_by);
     CREATE INDEX IF NOT EXISTS idx_calling_leads_work_date ON calling_leads(work_date);
     CREATE INDEX IF NOT EXISTS idx_calling_leads_follow_up ON calling_leads(follow_up_date);
+    CREATE INDEX IF NOT EXISTS idx_calling_leads_created ON calling_leads(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_call_logs_lead ON call_logs(calling_lead_id);
+    CREATE INDEX IF NOT EXISTS idx_call_logs_lead_date ON call_logs(calling_lead_id, work_date);
+    CREATE INDEX IF NOT EXISTS idx_call_logs_work_date ON call_logs(work_date);
+    CREATE INDEX IF NOT EXISTS idx_sequence_steps_seq ON sequence_steps(sequence_id, step_order);
+    CREATE INDEX IF NOT EXISTS idx_sequence_leads_seq ON sequence_leads(sequence_id);
   `);
 
   // Normalize legacy 'Admin' role casing if present
@@ -256,7 +262,11 @@ function initDb() {
     ngrokUrl: process.env.NGROK_URL || ''
   });
 
-  migratePlaintextToEncrypted();
+  const migratedFlag = db.prepare("SELECT value FROM app_settings WHERE key = 'encryption_migrated_v1'").get();
+  if (!migratedFlag) {
+    migratePlaintextToEncrypted();
+    seedSetting('encryption_migrated_v1', true);
+  }
 }
 
 function migratePlaintextToEncrypted() {

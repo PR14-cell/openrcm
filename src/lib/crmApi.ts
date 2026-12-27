@@ -108,12 +108,16 @@ export const crmApi = {
     status?: string;
     assigned_to?: string;
     bucket?: string;
+    limit?: number;
+    offset?: number;
   }): Promise<EmailLead[]> => {
     const params = new URLSearchParams();
     if (filters?.search) params.set('search', filters.search);
     if (filters?.status) params.set('status', filters.status);
     if (filters?.assigned_to) params.set('assigned_to', filters.assigned_to);
     if (filters?.bucket) params.set('bucket', filters.bucket);
+    if (filters?.limit) params.set('limit', String(filters.limit));
+    if (filters?.offset) params.set('offset', String(filters.offset));
     const qs = params.toString();
     const res = await request<{ data: EmailLead[] }>(`/crm/email-leads${qs ? `?${qs}` : ''}`);
     return res.data;
@@ -172,6 +176,8 @@ export const crmApi = {
     work_date?: string;
     follow_up_filter?: string;
     bucket?: string;
+    limit?: number;
+    offset?: number;
   }): Promise<CallingLead[]> => {
     const params = new URLSearchParams();
     if (filters?.search) params.set('search', filters.search);
@@ -180,6 +186,8 @@ export const crmApi = {
     if (filters?.work_date) params.set('work_date', filters.work_date);
     if (filters?.follow_up_filter) params.set('follow_up_filter', filters.follow_up_filter);
     if (filters?.bucket) params.set('bucket', filters.bucket);
+    if (filters?.limit) params.set('limit', String(filters.limit));
+    if (filters?.offset) params.set('offset', String(filters.offset));
     const qs = params.toString();
     const res = await request<{ data: CallingLead[] }>(`/crm/calling-leads${qs ? `?${qs}` : ''}`);
     return res.data;

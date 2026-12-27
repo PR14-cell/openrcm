@@ -42,8 +42,8 @@ export default function Dashboard() {
       const [prod, bucketData, calling, email] = await Promise.all([
         crmApi.getProductionAnalytics(),
         crmApi.getBucketSummary(),
-        crmApi.getCallingLeads(),
-        crmApi.getEmailLeads(),
+        crmApi.getCallingLeads({ limit: 15 }),
+        crmApi.getEmailLeads({ limit: 15 }),
       ]);
       setAnalytics(prod);
       setBuckets(bucketData);
@@ -102,11 +102,23 @@ export default function Dashboard() {
             <span>Import {activeListTab === 'calling' ? 'Calling' : 'Email'} Data</span>
           </button>
           <button
-            onClick={() =>
-              activeListTab === 'calling'
-                ? exportCallingLeads(callingLeads, 'xlsx')
-                : exportEmailLeads(emailLeads, 'xlsx')
-            }
+            onClick={async () => {
+              try {
+                if (activeListTab === 'calling') {
+                  const full = (summary?.total_calling_leads ?? 0) > callingLeads.length
+                    ? await crmApi.getCallingLeads()
+                    : callingLeads;
+                  exportCallingLeads(full, 'xlsx');
+                } else {
+                  const full = (summary?.total_email_leads ?? 0) > emailLeads.length
+                    ? await crmApi.getEmailLeads()
+                    : emailLeads;
+                  exportEmailLeads(full, 'xlsx');
+                }
+              } catch (err: any) {
+                toast.error(err?.message || 'Export failed');
+              }
+            }}
             className="flex items-center gap-1.5 px-3.5 py-2 bg-white border text-gray-700 text-sm font-medium rounded-lg hover:bg-gray-50"
           >
             <Download className="h-4 w-4" />
@@ -291,7 +303,7 @@ export default function Dashboard() {
               }`}
             >
               <Phone className="h-4 w-4" />
-              <span>Calling Data ({callingLeads.length})</span>
+              <span>Calling Data ({summary?.total_calling_leads ?? callingLeads.length})</span>
             </button>
             <button
               onClick={() => setActiveListTab('email')}
@@ -302,7 +314,7 @@ export default function Dashboard() {
               }`}
             >
               <Mail className="h-4 w-4" />
-              <span>Email Data ({emailLeads.length})</span>
+              <span>Email Data ({summary?.total_email_leads ?? emailLeads.length})</span>
             </button>
           </div>
           <Link
@@ -438,7 +450,7 @@ export default function Dashboard() {
       <LogInteractionModal
         isOpen={logModalOpen}
         lead={logModalLead}
-        leadsList={callingLeads}
+        leadsList={(summary?.total_calling_leads ?? 0) <= callingLeads.length ? callingLeads : []}
         onClose={() => setLogModalOpen(false)}
         onSaved={() => loadDashboard()}
       />

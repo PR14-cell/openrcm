@@ -326,7 +326,7 @@ router.get('/buckets/summary', (req, res) => {
 // ==========================================
 router.get('/email-leads', (req, res) => {
   try {
-    const { search = '', status = '', assigned_to = '', bucket = '' } = req.query;
+    const { search = '', status = '', assigned_to = '', bucket = '', limit, offset = 0 } = req.query;
     const conditions = [];
     const params = [];
 
@@ -350,19 +350,35 @@ router.get('/email-leads', (req, res) => {
     }
 
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const parsedLimit = limit !== undefined ? Math.max(1, Math.min(1000, parseInt(limit, 10) || 0)) : 0;
+    const parsedOffset = Math.max(0, parseInt(offset, 10) || 0);
+
+    // Fast path: SQL-level LIMIT/OFFSET when no encrypted-field search is active
+    if (parsedLimit > 0 && !search) {
+      const total = db.prepare(`SELECT COUNT(*) as c FROM email_leads ${where}`).get(...params).c;
+      const rawRows = db
+        .prepare(`SELECT * FROM email_leads ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
+        .all(...params, parsedLimit, parsedOffset);
+      return res.json({ success: true, data: rawRows.map(decryptEmailLead), total });
+    }
+
     const rawRows = db.prepare(`SELECT * FROM email_leads ${where} ORDER BY created_at DESC`).all(...params);
     let decrypted = rawRows.map(decryptEmailLead);
 
-    // Search in memory after decrypting encrypted fields
     if (search) {
       const q = cleanStr(search).toLowerCase();
       decrypted = decrypted.filter((r) =>
-        [r.dr, r.first_name, r.last_name, r.email, r.company_name, r.website, r.phone, r.assigned_to]
+        [r.dr, r.first_name, r.last_name, r.email, r.company_name, r.address, r.website, r.phone, r.assigned_to]
           .some((v) => String(v || '').toLowerCase().includes(q))
       );
     }
 
-    res.json({ success: true, data: decrypted });
+    const total = decrypted.length;
+    if (parsedLimit > 0) {
+      decrypted = decrypted.slice(parsedOffset, parsedOffset + parsedLimit);
+    }
+
+    res.json({ success: true, data: decrypted, total });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -657,7 +673,10 @@ router.get('/calling-leads', (req, res) => {
       worked_by = '',
       work_date = '',
       follow_up_filter = '',
-      bucket = ''
+      bucket = '',
+      limit,
+      offset = 0,
+      include_transcript = '0'
     } = req.query;
 
     const conditions = [];
@@ -700,18 +719,39 @@ router.get('/calling-leads', (req, res) => {
     }
 
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-    const rawRows = db.prepare(`SELECT * FROM calling_leads ${where} ORDER BY created_at DESC`).all(...params);
+    const parsedLimit = limit !== undefined ? Math.max(1, Math.min(1000, parseInt(limit, 10) || 0)) : 0;
+    const parsedOffset = Math.max(0, parseInt(offset, 10) || 0);
+    const selectCols = include_transcript === '1'
+      ? '*'
+      : `id, dr, first_name, last_name, email, email_hash, company_name, website, address, phone, phone_hash,
+         notes, work_date, worked_by, assigned_to, assigned_user_id, follow_up_date, call_status, interest_level,
+         vapi_call_id, recording_url, '' as transcript, created_at, updated_at`;
+
+    if (parsedLimit > 0 && !search) {
+      const total = db.prepare(`SELECT COUNT(*) as c FROM calling_leads ${where}`).get(...params).c;
+      const rawRows = db
+        .prepare(`SELECT ${selectCols} FROM calling_leads ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
+        .all(...params, parsedLimit, parsedOffset);
+      return res.json({ success: true, data: rawRows.map(decryptCallingLead), total });
+    }
+
+    const rawRows = db.prepare(`SELECT ${selectCols} FROM calling_leads ${where} ORDER BY created_at DESC`).all(...params);
     let decrypted = rawRows.map(decryptCallingLead);
 
     if (search) {
       const q = cleanStr(search).toLowerCase();
       decrypted = decrypted.filter((r) =>
-        [r.dr, r.first_name, r.last_name, r.email, r.company_name, r.website, r.phone, r.notes, r.worked_by, r.assigned_to]
+        [r.dr, r.first_name, r.last_name, r.email, r.company_name, r.address, r.website, r.phone, r.notes, r.worked_by, r.assigned_to]
           .some((v) => String(v || '').toLowerCase().includes(q))
       );
     }
 
-    res.json({ success: true, data: decrypted });
+    const total = decrypted.length;
+    if (parsedLimit > 0) {
+      decrypted = decrypted.slice(parsedOffset, parsedOffset + parsedLimit);
+    }
+
+    res.json({ success: true, data: decrypted, total });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -1155,32 +1195,58 @@ router.post('/calling-leads/bulk-delete', (req, res) => {
 router.get('/sequences', (req, res) => {
   try {
     const seqs = db.prepare('SELECT * FROM sequences ORDER BY created_at DESC').all();
-    const enriched = seqs.map((seq) => {
-      const steps = db.prepare('SELECT * FROM sequence_steps WHERE sequence_id = ? ORDER BY step_order ASC').all(seq.id)
-        .map((s) => ({
-          ...s,
-          configuration: JSON.parse(s.configuration || '{}')
-        }));
-      const leadsRows = db.prepare('SELECT * FROM sequence_leads WHERE sequence_id = ?').all(seq.id);
-      const leads = leadsRows.map((sl) => {
-        const table = sl.lead_source === 'calling' ? 'calling_leads' : 'email_leads';
-        const rawLead = db.prepare(`SELECT id, first_name, last_name, email, company_name, dr as title FROM ${table} WHERE id = ?`).get(sl.lead_id);
-        const lead = rawLead ? decryptEmailLead(rawLead) : null;
-        return {
-          id: sl.id,
-          lead: lead || { id: sl.lead_id, first_name: 'Unknown', last_name: '', email: '', company_name: '', title: '' },
-          current_step: sl.current_step,
-          status: sl.status,
-          paused_at: sl.paused_at
-        };
+    if (seqs.length === 0) {
+      return res.json({ success: true, data: [] });
+    }
+
+    const allSteps = db.prepare('SELECT * FROM sequence_steps ORDER BY step_order ASC').all();
+    const stepsBySeq = new Map();
+    for (const s of allSteps) {
+      if (!stepsBySeq.has(s.sequence_id)) stepsBySeq.set(s.sequence_id, []);
+      stepsBySeq.get(s.sequence_id).push({
+        ...s,
+        configuration: JSON.parse(s.configuration || '{}')
       });
-      return {
-        ...seq,
-        enabled: Boolean(seq.enabled),
-        steps,
-        leads
-      };
-    });
+    }
+
+    const allSeqLeads = db.prepare('SELECT * FROM sequence_leads').all();
+    const emailIds = [...new Set(allSeqLeads.filter((sl) => sl.lead_source !== 'calling').map((sl) => sl.lead_id))];
+    const callingIds = [...new Set(allSeqLeads.filter((sl) => sl.lead_source === 'calling').map((sl) => sl.lead_id))];
+
+    const emailMap = new Map();
+    if (emailIds.length > 0) {
+      const ph = emailIds.map(() => '?').join(',');
+      const rows = db.prepare(`SELECT id, first_name, last_name, email, company_name, dr as title FROM email_leads WHERE id IN (${ph})`).all(...emailIds);
+      for (const r of rows) emailMap.set(r.id, decryptEmailLead(r));
+    }
+
+    const callingMap = new Map();
+    if (callingIds.length > 0) {
+      const ph = callingIds.map(() => '?').join(',');
+      const rows = db.prepare(`SELECT id, first_name, last_name, email, company_name, dr as title FROM calling_leads WHERE id IN (${ph})`).all(...callingIds);
+      for (const r of rows) callingMap.set(r.id, decryptEmailLead(r));
+    }
+
+    const leadsBySeq = new Map();
+    for (const sl of allSeqLeads) {
+      if (!leadsBySeq.has(sl.sequence_id)) leadsBySeq.set(sl.sequence_id, []);
+      const lookup = sl.lead_source === 'calling' ? callingMap : emailMap;
+      const lead = lookup.get(sl.lead_id);
+      leadsBySeq.get(sl.sequence_id).push({
+        id: sl.id,
+        lead: lead || { id: sl.lead_id, first_name: 'Unknown', last_name: '', email: '', company_name: '', title: '' },
+        current_step: sl.current_step,
+        status: sl.status,
+        paused_at: sl.paused_at
+      });
+    }
+
+    const enriched = seqs.map((seq) => ({
+      ...seq,
+      enabled: Boolean(seq.enabled),
+      steps: stepsBySeq.get(seq.id) || [],
+      leads: leadsBySeq.get(seq.id) || []
+    }));
     res.json({ success: true, data: enriched });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });

@@ -96,33 +96,42 @@ export default function ColdCalling() {
   const [vapiResult, setVapiResult] = useState<any>(null);
 
   const today = getLocalTodayDate();
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    Promise.all([crmApi.getTeamMembers(false), crmApi.getSettings()])
+      .then(([membersData, settingsData]) => {
+        setTeamMembers(membersData);
+        if (settingsData.call_statuses?.length) {
+          setCallStatuses(settingsData.call_statuses);
+        }
+      })
+      .catch((err: any) => toast.error(err?.message || 'Failed to load filter options'));
+  }, []);
 
   const loadData = useCallback(async () => {
     try {
       setLoading(true);
-      const [leadsData, membersData, settingsData] = await Promise.all([
-        crmApi.getCallingLeads({
-          search: search || undefined,
-          call_status: statusFilter || undefined,
-          worked_by: workedByFilter || undefined,
-          work_date: workDateFilter || undefined,
-          follow_up_filter: followUpFilter || undefined,
-          bucket: isAdmin ? (bucketFilter || undefined) : undefined,
-        }),
-        crmApi.getTeamMembers(false),
-        crmApi.getSettings(),
-      ]);
+      const leadsData = await crmApi.getCallingLeads({
+        search: debouncedSearch || undefined,
+        call_status: statusFilter || undefined,
+        worked_by: workedByFilter || undefined,
+        work_date: workDateFilter || undefined,
+        follow_up_filter: followUpFilter || undefined,
+        bucket: isAdmin ? (bucketFilter || undefined) : undefined,
+      });
       setLeads(leadsData);
-      setTeamMembers(membersData);
-      if (settingsData.call_statuses?.length) {
-        setCallStatuses(settingsData.call_statuses);
-      }
     } catch (err: any) {
       toast.error(err.message || 'Failed to load calling leads');
     } finally {
       setLoading(false);
     }
-  }, [search, statusFilter, workedByFilter, bucketFilter, workDateFilter, followUpFilter, isAdmin]);
+  }, [debouncedSearch, statusFilter, workedByFilter, bucketFilter, workDateFilter, followUpFilter, isAdmin]);
 
   useEffect(() => {
     loadData();
